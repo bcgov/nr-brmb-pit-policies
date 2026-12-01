@@ -1,0 +1,219 @@
+name: Build and publish - pit-policies-api
+
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - 'main'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BROKER_URL: https://broker.io.nrs.gov.bc.ca
+  BROKER_JWT: ''
+  SERVICE_PROJECT: BRMB
+  SERVICE_NAME: pit-policies-api
+  DEFAULT_VERSION: ${{ vars.DEFAULT_VERSION || '0.0.0' }}-SNAPSHOT
+
+jobs:
+  preflight:
+    name: Preflight
+    uses: ./.github/workflows/preflight.yaml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      preflight_context: build
+      catalog_info: catalog-info.yaml
+    secrets:
+      token: ''
+  build-publish:
+    name: Build and publish
+    env:
+      BROKER_ENABLED: ${{ needs.preflight.outputs.broker_enabled }}
+    runs-on: >-
+      ${{ fromJSON(needs.preflight.outputs.broker_enabled == 'true' && '{"group":"Larger Runners - OpenShift Static-IP"}' || '"ubuntu-latest"') }}
+    needs: preflight
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: read
+    outputs:
+      project_version: ${{ steps.set-build-output-parameters.outputs.project_version }}
+      intention_id: ${{ steps.set-intention-id.outputs.intention_id }}
+    if: ${{ needs.preflight.outputs.can_rebuild == 'true' }}
+    steps:
+      - name: Sparse checkout actions
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: '.github/actions/version-detect'
+      - name: Version detect
+        id: version-detect
+        uses: ./.github/actions/version-detect
+        with:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEFAULT_VERSION: ${{ env.DEFAULT_VERSION }}
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+            fetch-depth: 0
+            fetch-tags: true
+            ref: ${{ steps.version-detect.outputs.checkout_ref }}
+      - name: Setup ORAS
+        if: ${{ 'service' != 'library' || false }}
+        uses: oras-project/setup-oras@v2
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+      - name: Set build output parameters
+        id: set-build-output-parameters
+        run: |
+          source ./env.sh build ./ --skip-vault
+          echo "project_version=${VERSION}" >> $GITHUB_OUTPUT
+          artifact_id="$(./mvnw -f cirras-policies-api-rest-endpoints/pom.xml help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
+          package_type="$(./mvnw -f cirras-policies-api-rest-endpoints/pom.xml help:evaluate -Dexpression=project.packaging -q -DforceStdout)"
+          echo "artifact_id=${artifact_id}" >> "$GITHUB_OUTPUT"
+          echo "package_type=${package_type}" >> "$GITHUB_OUTPUT"
+          echo "git_commit=$(git rev-parse --verify HEAD)" >> $GITHUB_OUTPUT
+          echo "build_guid=uuid::$(uuidgen)" >> $GITHUB_OUTPUT
+        env:
+          VERSION: ${{ steps.version-detect.outputs.version }}
+      - name: Build intention
+        if: ${{ env.BROKER_ENABLED == 'true' }}
+        run: sh ./.github/workflows/build-intention-pit-policies-api.sh
+        env:
+          EVENT_REASON: Build ${{ github.ref_name }}
+          GITHUB_REPOSITORY: ${{ github.repository}}
+          GITHUB_RUN_ID: ${{ github.run_id}}
+          PACKAGE_BUILD_GUID:  ${{ steps.set-build-output-parameters.outputs.build_guid }}
+          PACKAGE_BUILD_NUMBER: ${{ github.run_number }}
+          PACKAGE_BUILD_VERSION: ${{ steps.set-build-output-parameters.outputs.git_commit }}
+          PACKAGE_TYPE: ${{ 'service' != 'library' && 'application/vnd.oci.image.layer.v1.tar+gzip' || steps.set-build-output-parameters.outputs.package_type }}
+          PACKAGE_VERSION: ${{ steps.set-build-output-parameters.outputs.project_version }}
+      - name: Open intention
+        if: ${{ env.BROKER_ENABLED == 'true' }}
+        uses: bcgov-nr/action-broker-intention-open@v2
+        with:
+          broker_jwt: ${{ env.BROKER_JWT }}
+          intention_path: intention.json
+          quickstart: true
+      - name: Echo intention ID for deploy job
+        id: set-intention-id
+        if: ${{ env.BROKER_ENABLED == 'true' }}
+        run: |
+          echo "intention_id=${INTENTION_ID}" >> $GITHUB_OUTPUT
+        env:
+          INTENTION_ID: ${{ env.INTENTION_ID }}
+      - name: Pull static artifacts
+        if: ${{ 'service' != 'library' && false }}
+        uses: ./.github/actions/pull-static-artifacts
+        with:
+          oci_artifacts: '[]'
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          working_directory: ./
+      - name: Build artifact
+        if: ${{ 'service' != 'library' }}
+        working-directory: ./
+        run: |
+          source ./env.sh build ./ --skip-vault
+          PACKAGE_DIR="${PUBLISH_DIR:-dist}"
+          PACKAGE_DIR="${PACKAGE_DIR%% *}"
+          ./mvnw --batch-mode -Dmaven.test.skip=true clean package -Dpublish.dir="$PACKAGE_DIR"
+          ARTIFACT_FILE="./cirras-policies-api-rest-endpoints/target/${ARTIFACT_ID}-${PROJECT_VERSION}.${PACKAGE_TYPE}"
+          if [ ! -f "$ARTIFACT_FILE" ]; then
+            echo "::error ::Expected Maven output not found: $ARTIFACT_FILE"
+            exit 1
+          fi
+          rm -rf "$PACKAGE_DIR"
+          mkdir -p "$PACKAGE_DIR"
+          unzip -o "$ARTIFACT_FILE" -d "$PACKAGE_DIR"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+          PROJECT_VERSION: ${{ steps.set-build-output-parameters.outputs.project_version }}
+          PROJECT_TAG: ${{ steps.set-build-output-parameters.outputs.project_version }}
+          ARTIFACT_ID: ${{ steps.set-build-output-parameters.outputs.artifact_id }}
+          PACKAGE_TYPE: ${{ steps.set-build-output-parameters.outputs.package_type }}
+          VERSION: ${{ steps.version-detect.outputs.version }}
+      - name: Publish artifact
+        if: ${{ 'service' != 'library' }}
+        id: publish-artifact
+        uses: ./.github/actions/oci-publish
+        with:
+          service_name: pit-policies-api
+          license: Apache-2.0
+          project_tag: ${{ steps.set-build-output-parameters.outputs.project_version }}
+          publish_dir: .
+          working_directory: ./dist
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Send build info
+        if: ${{ 'service' != 'library' && env.BROKER_ENABLED == 'true' }}
+        run: |
+          curl -s -X POST ${{ env.BROKER_URL }}/v1/intention/action/patch \
+              -H 'Content-Type: application/json' \
+              -H 'X-Broker-Token: '"${BUILD_TOKEN}"'' \
+              --retry 2 \
+              --max-time 30 \
+              --connect-timeout 10 \
+              --retry-delay 5 \
+              -d '{"package":{"checksum": "sha256:'${ARTIFACT_SHA256}'", "size": '${ARTIFACT_SIZE}'}}'
+        env:
+          ARTIFACT_SHA256: ${{ steps.publish-artifact.outputs.artifact_sha256 }}
+          ARTIFACT_SIZE: ${{ steps.publish-artifact.outputs.artifact_size }}
+          BUILD_TOKEN: ${{ env.ACTION_TOKEN_BUILD }}
+      - name: Publish library artifact
+        if: ${{ 'service' == 'library' }}
+        run: |
+          source ./env.sh build ./ --skip-vault
+          PACKAGE_DIR="${PUBLISH_DIR:-dist}"
+          PACKAGE_DIR="${PACKAGE_DIR%% *}"
+          ./mvnw --batch-mode -Dmaven.test.skip=true clean package -Dpublish.dir="$PACKAGE_DIR"
+        env:
+          VERSION: ${{ steps.version-detect.outputs.version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_URL: ${{ github.repositoryUrl }}
+      - name: Close intention
+        if: ${{ success() && env.INTENTION_TOKEN != '' && env.BROKER_ENABLED == 'true' }}
+        uses: bcgov-nr/action-broker-intention-close@v3
+        with:
+          intention_token: ${{ env.INTENTION_TOKEN }}
+      - name: Close intention (Failure)
+        if: ${{ failure() && env.INTENTION_TOKEN != '' && env.BROKER_ENABLED == 'true' }}
+        uses: bcgov-nr/action-broker-intention-close@v3
+        with:
+          intention_token: ${{ env.INTENTION_TOKEN }}
+          outcome: failure
+      - name: Generate build summary
+        if: always()
+        run: |
+          cat >> $GITHUB_STEP_SUMMARY << EOF
+          # Build Summary
+
+          | | |
+          | - | - |
+          | **Ref** | \`${{ env.CHECKOUT_REF }}\` |
+          | **Commit** | [${COMMIT_HASH:0:7}](https://github.com/${{ github.repository }}/tree/${COMMIT_HASH}) |
+          | **Version** | ${PROJECT_VERSION} |
+
+          EOF
+          if [ "service" != "library" ]; then
+            echo "| **Artifact SHA256** | ${ARTIFACT_SHA256} |" >> $GITHUB_STEP_SUMMARY
+          fi
+        env:
+          CHECKOUT_REF: ${{ steps.version-detect.outputs.checkout_ref }}
+          COMMIT_HASH: ${{ steps.set-build-output-parameters.outputs.git_commit }}
+          PROJECT_VERSION: ${{ steps.set-build-output-parameters.outputs.project_version }}
+          ARTIFACT_SHA256: ${{ steps.publish-artifact.outputs.artifact_sha256 || 'N/A' }}
