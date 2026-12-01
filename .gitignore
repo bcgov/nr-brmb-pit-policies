@@ -16,6 +16,7 @@ RemoteSystemsTempFiles/
 
 # Other
 target/
+.flattened-pom.xml
 nrs-as-api-rest-endpoints/logs/
 nrs-as-api-rest-client/stub_data.xml
 cmsg-messaging-api-rest-client/cmsg-xml-data.xml

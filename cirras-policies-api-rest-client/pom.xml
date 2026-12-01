@@ -7,7 +7,7 @@
 	<parent>
 		<groupId>ca.bc.gov.mal.cirras.policies</groupId>
 		<artifactId>cirras-policies-api-parent</artifactId>
-		<version>1.15.0-SNAPSHOT</version>
+		<version>${revision}</version>
 	</parent>
 	<properties>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
