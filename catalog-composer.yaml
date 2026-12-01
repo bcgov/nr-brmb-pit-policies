@@ -1,6 +1,8 @@
 apiVersion: composer.io.nrs.gov.bc.ca/v1
 kind: NRComposer
 spec:
-  answers: {}
   generators:
     - backstage
+    - gh-polaris-composer-agent
+    - nr-repository-composer
+  answers: {}
