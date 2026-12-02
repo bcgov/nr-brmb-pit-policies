@@ -21,6 +21,11 @@ a Broker-tracked build, so configure a Broker client ID before deploying. Builds
 also require the `ARTIFACTORY_USERNAME` and `ARTIFACTORY_PASSWORD` GitHub secrets
 to resolve private Maven dependencies.
 
+The deployment-config workflow runs on `ubuntu-latest`. If Broker validation
+fails or its token is missing, it publishes an untracked OCI artifact that
+cannot be deployed through Broker. Composer regeneration overwrites this
+workflow, so retain its runner and Broker fallback changes.
+
 <!-- README.md.tpl:START -->
 
 ## Working With the Polaris Pipeline

@@ -18,14 +18,29 @@ env:
 jobs:
   build-dc:
     name: Build deployment config
-    runs-on:
-      group: Larger Runners - OpenShift Static-IP
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+      - name: Check Broker availability
+        id: broker
+        shell: bash
+        run: |
+          if [[ -z "$BROKER_JWT" ]]; then
+            echo "::warning::Broker token is missing; publishing an untracked deployment config. Broker deployment requires a tracked config."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          elif response="$(curl --fail --silent --show-error --retry 2 --retry-all-errors \
+            --connect-timeout 10 --max-time 30 --retry-delay 5 \
+            -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${BROKER_JWT}" \
+            "${BROKER_URL}/v1/health/token-check")" && [[ "$response" =~ ^2[0-9][0-9]$ ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Broker token validation failed; publishing an untracked deployment config. Broker deployment requires a tracked config."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Set version
         id: set-version
         run: |
@@ -43,6 +58,7 @@ jobs:
           echo "git_commit=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
           echo "build_guid=uuid::$(uuidgen)" >> $GITHUB_OUTPUT
       - name: Build intention
+        if: ${{ steps.broker.outputs.enabled == 'true' }}
         run: sh ./.github/workflows/build-dc.sh
         env:
           EVENT_REASON: Build deployment config ${{ github.ref_name }}
@@ -53,11 +69,13 @@ jobs:
           PACKAGE_BUILD_VERSION: ${{ steps.set-build-output-parameters.outputs.git_commit }}
           PACKAGE_VERSION: ${{ steps.set-version.outputs.tag }}
       - name: Open intention
+        if: ${{ steps.broker.outputs.enabled == 'true' }}
         uses: bcgov-nr/action-broker-intention-open@v2.1.0
         with:
           broker_jwt: ${{ secrets.BROKER_JWT }}
           intention_path: intention.json
       - name: Start action pit-policies-api
+        if: ${{ steps.broker.outputs.enabled == 'true' }}
         uses: bcgov-nr/action-broker-action-start@v2.1.0
         with:
           action_token: 'ACTION_TOKEN_DCBUILD_0'
@@ -83,6 +101,20 @@ jobs:
           DEPLOYMENT_CONFIG_PATHS: .jenkins catalog-info.yaml playbooks
           DEPLOY_TYPE: tomcat
           PROJECT_SLUG: bcgov/nr-brmb-pit-policies
+      - name: Set OCI annotations
+        id: annotations
+        env:
+          BROKER_ENABLED: ${{ steps.broker.outputs.enabled }}
+        run: |
+          if [[ "$BROKER_ENABLED" == "true" ]]; then
+            annotations="$(jq -cn \
+              --arg id "$INTENTION_ID" \
+              --arg url "${BROKER_URL}/v1/intention/${INTENTION_ID}" \
+              '{"ca.gov.nrs.io.broker.intention.id": $id, "ca.gov.nrs.io.broker.intention.url": $url, "ca.gov.nrs.io.broker.intention.action.services": "pit-policies-api"}')"
+          else
+            annotations='{}'
+          fi
+          echo "value=$annotations" >> "$GITHUB_OUTPUT"
       - name: Push deployment config to registry
         id: publish-dc
         uses: ./.github/actions/oci-publish
@@ -93,13 +125,9 @@ jobs:
           project_tag: ${{ steps.set-version.outputs.tag }}
           publish_dir: .jenkins catalog-info.yaml playbooks
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          extra_annotations: |
-            {
-              "ca.gov.nrs.io.broker.intention.id": "${{ env.INTENTION_ID }}",
-              "ca.gov.nrs.io.broker.intention.url": "${{ env.BROKER_URL }}/v1/intention/${{ env.INTENTION_ID }}",
-              "ca.gov.nrs.io.broker.intention.action.services": "pit-policies-api"
-            }
+          extra_annotations: ${{ steps.annotations.outputs.value }}
       - name: Send build info
+        if: ${{ steps.broker.outputs.enabled == 'true' }}
         run: |
           echo "Sending build info for action: $ID"
           curl -s -X POST "${{ env.BROKER_URL }}/v1/intention/action/patch" \
@@ -148,7 +176,8 @@ jobs:
           | **Deploy Type** | \`${{ env.DEPLOY_TYPE }}\` |
           | **Deployment Config Path** | \`${{ env.DEPLOY_CONFIG_PATH }}\` |
           | **Artifact SHA256** | \`${{ env.ARTIFACT_SHA256 }}\` |
-          | **Artifact Size** | \`${{ env.ARTIFACT_SIZE }}\`
+          | **Artifact Size** | \`${{ env.ARTIFACT_SIZE }}\` |
+          | **Broker tracking** | \`${{ env.BROKER_ENABLED }}\` |
           EOF
         env:
           PROJECT_TAG: ${{ steps.set-version.outputs.tag }}
@@ -157,3 +186,4 @@ jobs:
           DEPLOY_CONFIG_PATH: ${{ steps.catalog-info.outputs.deploy_config_path }}
           ARTIFACT_SHA256: ${{ steps.publish-dc.outputs.artifact_sha256 }}
           ARTIFACT_SIZE: ${{ steps.publish-dc.outputs.artifact_size }}
+          BROKER_ENABLED: ${{ steps.broker.outputs.enabled }}
