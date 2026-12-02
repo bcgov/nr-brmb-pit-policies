@@ -37,6 +37,14 @@
 				<enabled>false</enabled>
 			</snapshots>
 		</repository>
+		<repository>
+		    <id>github</id>
+		    <name>nr-brmb-pit-common</name>
+		    <url>https://maven.pkg.github.com/bcgov/nr-brmb-pit-common</url>
+		    <snapshots>
+		    	<enabled>true</enabled>
+		    </snapshots>
+		</repository>
 	</repositories>
 	<build>
 		<plugins>
