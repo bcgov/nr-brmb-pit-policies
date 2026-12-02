@@ -79,8 +79,8 @@ jobs:
         run: |
           source ./env.sh build ./ --skip-vault
           echo "project_version=${VERSION}" >> $GITHUB_OUTPUT
-          artifact_id="$(./mvnw -f cirras-policies-api-rest-endpoints/pom.xml help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
-          package_type="$(./mvnw -f cirras-policies-api-rest-endpoints/pom.xml help:evaluate -Dexpression=project.packaging -q -DforceStdout)"
+          artifact_id="$(./mvnw -pl cirras-policies-api-rest-endpoints help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
+          package_type="$(./mvnw -pl cirras-policies-api-rest-endpoints help:evaluate -Dexpression=project.packaging -q -DforceStdout)"
           echo "artifact_id=${artifact_id}" >> "$GITHUB_OUTPUT"
           echo "package_type=${package_type}" >> "$GITHUB_OUTPUT"
           echo "git_commit=$(git rev-parse --verify HEAD)" >> $GITHUB_OUTPUT
