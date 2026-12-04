@@ -10,7 +10,7 @@
       "id": "build",
       "provision": [],
       "service": {
-        "project": "BRMB",
+        "project": "brmb",
         "name": "pit-policies-api",
         "environment": "tools"
       },

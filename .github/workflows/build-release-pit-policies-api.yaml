@@ -17,7 +17,7 @@ concurrency:
 env:
   BROKER_URL: https://broker.io.nrs.gov.bc.ca
   BROKER_JWT: ''
-  SERVICE_PROJECT: BRMB
+  SERVICE_PROJECT: brmb
   SERVICE_NAME: pit-policies-api
   DEFAULT_VERSION: ${{ vars.DEFAULT_VERSION || '0.0.0' }}-SNAPSHOT
 
@@ -79,8 +79,8 @@ jobs:
         run: |
           source ./env.sh build ./ --skip-vault
           echo "project_version=${VERSION}" >> $GITHUB_OUTPUT
-          artifact_id="$(./mvnw -pl cirras-policies-api-rest-endpoints help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
-          package_type="$(./mvnw -pl cirras-policies-api-rest-endpoints help:evaluate -Dexpression=project.packaging -q -DforceStdout)"
+          artifact_id="$(./mvnw --file "././pom.xml" --projects "cirras-policies-api-rest-endpoints" help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
+          package_type="$(./mvnw --file "././pom.xml" --projects "cirras-policies-api-rest-endpoints" help:evaluate -Dexpression=project.packaging -q -DforceStdout)"
           echo "artifact_id=${artifact_id}" >> "$GITHUB_OUTPUT"
           echo "package_type=${package_type}" >> "$GITHUB_OUTPUT"
           echo "git_commit=$(git rev-parse --verify HEAD)" >> $GITHUB_OUTPUT
@@ -128,7 +128,8 @@ jobs:
           PACKAGE_DIR="${PUBLISH_DIR:-dist}"
           PACKAGE_DIR="${PACKAGE_DIR%% *}"
           ./mvnw --batch-mode -Dmaven.test.skip=true clean package -Dpublish.dir="$PACKAGE_DIR"
-          ARTIFACT_FILE="./cirras-policies-api-rest-endpoints/target/${ARTIFACT_ID}-${PROJECT_VERSION}.${PACKAGE_TYPE}"
+          ARTIFACT_ROOT="./cirras-policies-api-rest-endpoints/"
+          ARTIFACT_FILE="$ARTIFACT_ROOT""target/${ARTIFACT_ID}-${PROJECT_VERSION}.${PACKAGE_TYPE}"
           if [ ! -f "$ARTIFACT_FILE" ]; then
             echo "::error ::Expected Maven output not found: $ARTIFACT_FILE"
             exit 1
@@ -171,8 +172,27 @@ jobs:
           ARTIFACT_SHA256: ${{ steps.publish-artifact.outputs.artifact_sha256 }}
           ARTIFACT_SIZE: ${{ steps.publish-artifact.outputs.artifact_size }}
           BUILD_TOKEN: ${{ env.ACTION_TOKEN_BUILD }}
+      - name: Publish Maven libraries
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        working-directory: ./
+        run: |
+          source ./env.sh build ./ --skip-vault
+          ./mvnw --batch-mode -Dmaven.test.skip=true \
+            -Drevision="$VERSION" \
+            --file './pom.xml' \
+            --projects '.,cirras-policies-api-rest-client,cirras-policies-api-rest-common,cirras-policies-model' \
+            clean package org.apache.maven.plugins:maven-deploy-plugin:3.1.4:deploy \
+            -DaltDeploymentRepository="github::https://maven.pkg.github.com/${GITHUB_REPOSITORY}" \
+            -DdeployAtEnd=true
+        env:
+          VERSION: ${{ steps.version-detect.outputs.version }}
+          GITHUB_USERNAME: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
       - name: Publish library artifact
         if: ${{ 'service' == 'library' }}
+        working-directory: ./
         run: |
           source ./env.sh build ./ --skip-vault
           PACKAGE_DIR="${PUBLISH_DIR:-dist}"

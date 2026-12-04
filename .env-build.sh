@@ -16,7 +16,7 @@ if [[ "${1:-}" == "--skip-vault" ]]; then
 fi
 
 # Service-specific environment variables
-export PROJECT_NAME="BRMB"
+export PROJECT_NAME="brmb"
 export SERVICE_NAME="pit-policies-api"
 export PACKAGE_REPO="https://maven.pkg.github.com/bcgov/nr-brmb-pit-policies"
 
