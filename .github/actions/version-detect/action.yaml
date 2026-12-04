@@ -7,6 +7,10 @@ inputs:
   DEFAULT_VERSION:
     description: Default Version
     required: true
+  MANUAL_SNAPSHOT:
+    description: Use a unique snapshot for manual branch builds
+    required: false
+    default: 'false'
 outputs:
   checkout_ref:
     description: Reference used to checkout repo
@@ -25,6 +29,9 @@ runs:
         if [[ "${{ github.ref_type }}" == "tag" ]]; then
           echo "checkout_ref=${{ github.ref }}" >> $GITHUB_OUTPUT
           echo "version_modifier=${{ github.ref_name }}" >> $GITHUB_OUTPUT
+        elif [[ "$MANUAL_SNAPSHOT" == "true" && "$EVENT_NAME" == "workflow_dispatch" && "$REF_TYPE" == "branch" ]]; then
+          echo "checkout_ref=$GITHUB_REF" >> "$GITHUB_OUTPUT"
+          echo "version_modifier=manual-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
         elif [[ ${{ github.ref_name != 'main' }} = true ]]; then
           RESPONSE=$(curl -s "https://api.github.com/repos/bcgov/nr-brmb-pit-policies/pulls?head=bcgov:${{ github.head_ref || github.ref_name }}&state=open&base=main" \
             -H "Authorization: token ${{ inputs.GITHUB_TOKEN }}" \
@@ -53,6 +60,10 @@ runs:
           echo "checkout_ref=${{ github.ref_name }}" >> $GITHUB_OUTPUT
           echo "version_modifier=${{ github.ref_name }}" >> $GITHUB_OUTPUT
         fi
+      env:
+        MANUAL_SNAPSHOT: ${{ inputs.MANUAL_SNAPSHOT }}
+        EVENT_NAME: ${{ github.event_name }}
+        REF_TYPE: ${{ github.ref_type }}
     - name: Set version
       id: set-version
       shell: bash

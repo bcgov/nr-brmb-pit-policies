@@ -14,6 +14,7 @@ spec:
     pomRoot: ./
     mavenArtifactModule: cirras-policies-api-rest-endpoints
     mavenLibraryModules: cirras-policies-api-rest-client,cirras-policies-api-rest-common,cirras-policies-model
+    mavenPublishManualSnapshots: true
     ociArtifacts: ""
     publishArtifactSuffix: .
     publishBaseDirectory: dist
