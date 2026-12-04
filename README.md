@@ -13,13 +13,15 @@ The PIT Policies API is built and deployed via GitHub Actions and the Polaris Pi
 
 The Maven workflow builds the root reactor and packages the
 `cirras-policies-api-rest-endpoints` WAR as an OCI artifact for Tomcat. Set the
-GitHub repository variable `DEFAULT_VERSION` to `1.15.0`. After regenerating the
-Maven workflow with the composer, the `mavenArtifactModule` answer retains the
+GitHub repository variable `DEFAULT_VERSION` to the current base version without
+`-SNAPSHOT`, for example `1.15.0`. After regenerating the Maven workflow with the
+composer, the `mavenArtifactModule` answer retains the
 endpoints-module metadata and WAR path selection.
-Builds currently run without Broker tracking. The deployment workflow requires
-a Broker-tracked build, so configure a Broker client ID before deploying. Builds
-also require the `ARTIFACTORY_USERNAME` and `ARTIFACTORY_PASSWORD` GitHub secrets
-to resolve private Maven dependencies.
+Builds can run without Broker tracking if the Broker token is missing or fails
+validation. The deployment workflow requires a Broker-tracked build; configure a
+Broker client ID and valid token before building for deployment. Builds also
+require the `ARTIFACTORY_USERNAME` and `ARTIFACTORY_PASSWORD` GitHub secrets to
+resolve private Maven dependencies.
 
 The deployment-config workflow runs on `ubuntu-latest`. If Broker validation
 fails or its token is missing, it publishes an untracked OCI artifact that
