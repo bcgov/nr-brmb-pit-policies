@@ -80,8 +80,8 @@ jobs:
         run: |
           source ./env.sh build ./ --skip-vault
           echo "project_version=${VERSION}" >> $GITHUB_OUTPUT
-          artifact_id="$(./mvnw --file "././pom.xml" --projects "cirras-policies-api-rest-endpoints" help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
-          package_type="$(./mvnw --file "././pom.xml" --projects "cirras-policies-api-rest-endpoints" help:evaluate -Dexpression=project.packaging -q -DforceStdout)"
+          artifact_id="$(./mvnw --file "./pom.xml" --projects "cirras-policies-api-rest-endpoints" help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
+          package_type="$(./mvnw --file "./pom.xml" --projects "cirras-policies-api-rest-endpoints" help:evaluate -Dexpression=project.packaging -q -DforceStdout)"
           echo "artifact_id=${artifact_id}" >> "$GITHUB_OUTPUT"
           echo "package_type=${package_type}" >> "$GITHUB_OUTPUT"
           echo "git_commit=$(git rev-parse --verify HEAD)" >> $GITHUB_OUTPUT
@@ -183,7 +183,7 @@ jobs:
           source ./env.sh build ./ --skip-vault
           ./mvnw --batch-mode -Dmaven.test.skip=true \
             -Drevision="$VERSION" \
-            --file '././pom.xml' \
+            --file './pom.xml' \
             --projects '.,cirras-policies-api-rest-client,cirras-policies-api-rest-common,cirras-policies-model' \
             clean package org.apache.maven.plugins:maven-deploy-plugin:3.1.4:deploy \
             -DaltDeploymentRepository="github::https://maven.pkg.github.com/${GITHUB_REPOSITORY}" \
