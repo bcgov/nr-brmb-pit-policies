@@ -44,10 +44,11 @@ Maven publishing runs on **pushes of `v*` tags** and on manual workflow
 dispatches of a branch. A push of `v1.15.0`, for example, publishes all four
 with version `1.15.0`. To test without a tag, manually run the
 `Build and publish - pit-policies-api` workflow on the desired branch. It
-publishes a unique snapshot such as `1.15.0-manual-12345-1-SNAPSHOT`; a rerun
-uses a different version. The application OCI artifact uses the same version
-and is published first. Manual dispatch of a tag, main pushes, and pull
-requests do not publish Maven libraries.
+publishes a standard snapshot such as `1.15.0-SNAPSHOT`, based on
+`DEFAULT_VERSION`. All non-release builds use that version, and the application
+OCI artifact uses the same tag and is published first. Builds from different
+branches can replace the same OCI tag. Manual dispatch of a tag, main pushes,
+and pull requests do not publish Maven libraries.
 
 The workflow uses its `GITHUB_TOKEN` with `packages: write` for publication;
 PIT common dependencies still need the separate read credentials described
@@ -240,7 +241,7 @@ The Flatten Maven Plugin is used for install / deploy as described in the offici
 |---|---|
 | **Local build — no env var, no env.sh** | Maven builds with version `1.15.0-SNAPSHOT` |
 | **Local build — after `source env.sh`** | `.env-build.sh` resolves `VERSION` by precedence: `VERSION` env var → `pom.xml` (via `mvn help:evaluate`) → a `VERSION` file beside `catalog-info.yaml` → `0.0.0-SNAPSHOT` |
-| **CI/CD — branch or PR** | Version detection computes `<base>-<pr-or-branch>-SNAPSHOT` from the `DEFAULT_VERSION` repository variable and passes it to Maven as `VERSION` |
+| **CI/CD — branch or PR** | Version detection uses `<DEFAULT_VERSION>-SNAPSHOT` and passes it to Maven as `VERSION` |
 | **CI/CD — tag `v1.2.3`** | Version detection strips the `v` prefix and passes `VERSION=1.2.3` to Maven |
 
 The `VERSION` file is a fallback only: it is consulted when no `VERSION` environment
