@@ -40,15 +40,18 @@ The application remains an OCI artifact. In addition, `mavenLibraryModules` in
 | `ca.bc.gov.mal.cirras.policies` | `cirras-policies-api-rest-common` | JAR |
 | `ca.bc.gov.mal.cirras.policies` | `cirras-policies-model` | JAR |
 
-Maven publishing runs on **pushes of `v*` tags** and on manual workflow
-dispatches of a branch. A push of `v1.15.0`, for example, publishes all four
+Maven publishing runs on **pushes of `v*` tags**, manual workflow dispatches of
+a branch, and pushes to same-repository PRs targeting `main`. A push of
+`v1.15.0`, for example, publishes all four
 with version `1.15.0`. To test without a tag, manually run the
 `Build and publish - pit-policies-api` workflow on the desired branch. It
 publishes a standard snapshot such as `1.15.0-SNAPSHOT`, based on
 `DEFAULT_VERSION`. All non-release builds use that version, and the application
 OCI artifact uses the same tag and is published first. Builds from different
-branches can replace the same OCI tag. Manual dispatch of a tag, main pushes,
-and pull requests do not publish Maven libraries.
+branches can replace the same OCI tag. PR builds publish the merge commit, and
+concurrent builds can also replace the shared Maven snapshot. Opening or
+reopening a PR alone, fork PRs, manual dispatch of a tag, and main pushes do
+not publish Maven libraries.
 
 The workflow uses its `GITHUB_TOKEN` with `packages: write` for publication;
 PIT common dependencies still need the separate read credentials described
@@ -56,8 +59,9 @@ below. Release versions cannot be overwritten: use a new version/tag rather
 than blindly rerunning a published release. A failed Maven step can leave an
 OCI artifact already published. The development team manages snapshot cleanup.
 
-Regenerate with a composer version that supports `mavenLibraryModules` and
-`mavenArtifactModule` and `mavenPublishManualSnapshots`:
+Regenerate with a composer version that supports `mavenLibraryModules`,
+`mavenArtifactModule`, `mavenPublishManualSnapshots`, and
+`mavenPublishPrSnapshots`:
 
 ```bash
 ./nr-repository-composer.sh . gh-maven-build --headless --force

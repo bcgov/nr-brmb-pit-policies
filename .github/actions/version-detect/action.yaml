@@ -11,6 +11,10 @@ inputs:
     description: Allow manual branch snapshots and use the default snapshot version
     required: false
     default: 'false'
+  STANDARD_SNAPSHOT:
+    description: Use the default snapshot version for non-release builds
+    required: false
+    default: 'false'
 outputs:
   checkout_ref:
     description: Reference used to checkout repo
@@ -70,7 +74,7 @@ runs:
         if [[ ${{ startsWith(github.ref, 'refs/tags/v') }} = true ]]; then
           TAG=${{ github.ref_name }}
           echo "version=${TAG#v}" >> $GITHUB_OUTPUT
-        elif [[ "$MANUAL_SNAPSHOT" == "true" ]]; then
+        elif [[ "$MANUAL_SNAPSHOT" == "true" || "$STANDARD_SNAPSHOT" == "true" ]]; then
           echo "version=$DEFAULT_VERSION" >> "$GITHUB_OUTPUT"
         else
           echo "version=${DEFAULT_VERSION/%SNAPSHOT/${{ steps.lookup-pr-merge-ref.outputs.version_modifier }}-SNAPSHOT}" >> $GITHUB_OUTPUT
@@ -78,3 +82,4 @@ runs:
       env:
         DEFAULT_VERSION: ${{ inputs.DEFAULT_VERSION }}
         MANUAL_SNAPSHOT: ${{ inputs.MANUAL_SNAPSHOT }}
+        STANDARD_SNAPSHOT: ${{ inputs.STANDARD_SNAPSHOT }}
