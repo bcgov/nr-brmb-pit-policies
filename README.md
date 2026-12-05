@@ -11,12 +11,11 @@ The Production Insurance Tools Policies API project supports the Ministry of Agr
 
 The PIT Policies API is built and deployed via GitHub Actions and the Polaris Pipeline.
 
-The Maven workflow builds the root reactor and packages the
+The Maven workflows build the public library reactor first, then use its
+run-scoped artifacts to build and package the
 `cirras-policies-api-rest-endpoints` WAR as an OCI artifact for Tomcat. Set the
 GitHub repository variable `DEFAULT_VERSION` to the current base version without
-`-SNAPSHOT`, for example `1.15.0`. After regenerating the Maven workflow with the
-composer, the `mavenArtifactModule` answer retains the
-endpoints-module metadata and WAR path selection.
+`-SNAPSHOT`, for example `1.15.0`.
 Builds can run without Broker tracking if the Broker token is missing or fails
 validation. The deployment workflow requires a Broker-tracked build; configure a
 Broker client ID and valid token before building for deployment. Builds also
@@ -30,8 +29,8 @@ workflow, so retain its runner and Broker fallback changes.
 
 ### Maven libraries for consumers
 
-The application remains an OCI artifact. In addition, `mavenLibraryModules` in
-`catalog-composer.yaml` opts into publishing these coordinates to GitHub Packages:
+The application remains an OCI artifact. The library catalogs identify the
+following public reactor members, grouped under `pit-policies-libraries`:
 
 | Group ID | Artifact ID | Packaging |
 | --- | --- | --- |
@@ -40,35 +39,30 @@ The application remains an OCI artifact. In addition, `mavenLibraryModules` in
 | `ca.bc.gov.mal.cirras.policies` | `cirras-policies-api-rest-common` | JAR |
 | `ca.bc.gov.mal.cirras.policies` | `cirras-policies-model` | JAR |
 
-Maven publishing runs on **pushes of `v*` tags**, manual workflow dispatches of
-a branch, and pushes to same-repository PRs targeting `main`. A push of
-`v1.15.0`, for example, publishes all four
-with version `1.15.0`. To test without a tag, manually run the
-`Build and publish - pit-policies-api` workflow on the desired branch. It
-publishes a standard snapshot such as `1.15.0-SNAPSHOT`, based on
-`DEFAULT_VERSION`. All non-release builds use that version, and the application
-OCI artifact uses the same tag and is published first. Builds from different
-branches can replace the same OCI tag. PR builds publish the merge commit, and
-concurrent builds can also replace the shared Maven snapshot. Opening or
-reopening a PR alone, fork PRs, manual dispatch of a tag, and main pushes do
-not publish Maven libraries.
+Maven publishing is enabled for **pushes of `v*` tags**. A push of `v1.15.0`,
+for example, publishes all four with version `1.15.0`. Manual and PR snapshot
+publication are disabled for this test configuration. Other builds install
+the libraries locally and transfer them to the application job as artifacts
+of the same workflow run; they do not publish Maven packages. The application
+job may still publish an OCI artifact.
 
 The workflow uses its `GITHUB_TOKEN` with `packages: write` for publication;
 PIT common dependencies still need the separate read credentials described
 below. Release versions cannot be overwritten: use a new version/tag rather
-than blindly rerunning a published release. A failed Maven step can leave an
-OCI artifact already published. The development team manages snapshot cleanup.
+than blindly rerunning a published release. A failed application build can
+leave already-published release libraries.
 
-Regenerate with a composer version that supports `mavenLibraryModules`,
-`mavenArtifactModule`, `mavenPublishManualSnapshots`, and
-`mavenPublishPrSnapshots`:
+Regenerate with a composer version that supports catalog-driven Maven reactor
+handoff:
 
 ```bash
+./nr-repository-composer.sh catalog-parent gh-maven-build --headless --force
 ./nr-repository-composer.sh . gh-maven-build --headless --force
+./nr-repository-composer.sh . gh-common-mono-build --headless --force
 ```
 
-Keep the type as `service`, the root `${revision}` / `version-from-env` setup,
-and inherited Flatten Maven Plugin configuration. They ensure all selected
+Keep the application type as `service`, the root `${revision}` /
+`version-from-env` setup, and inherited Flatten Maven Plugin configuration. They ensure all selected
 modules use one version and their published POMs resolve outside this reactor.
 The endpoints WAR, persistence, and service-api modules are not Maven-published.
 The deploy generator is not needed to change Maven publishing; if it is run,
@@ -245,7 +239,7 @@ The Flatten Maven Plugin is used for install / deploy as described in the offici
 |---|---|
 | **Local build — no env var, no env.sh** | Maven builds with version `1.15.0-SNAPSHOT` |
 | **Local build — after `source env.sh`** | `.env-build.sh` resolves `VERSION` by precedence: `VERSION` env var → `pom.xml` (via `mvn help:evaluate`) → a `VERSION` file beside `catalog-info.yaml` → `0.0.0-SNAPSHOT` |
-| **CI/CD — branch or PR** | Version detection uses `<DEFAULT_VERSION>-SNAPSHOT` and passes it to Maven as `VERSION` |
+| **CI/CD — branch or PR** | Version detection uses `<DEFAULT_VERSION>-<modifier>-SNAPSHOT` and passes it to Maven as `VERSION` |
 | **CI/CD — tag `v1.2.3`** | Version detection strips the `v` prefix and passes `VERSION=1.2.3` to Maven |
 
 The `VERSION` file is a fallback only: it is consulted when no `VERSION` environment
@@ -259,6 +253,7 @@ it takes precedence over `pom.xml` and the `VERSION` file:
 ```bash
 export VERSION=1.2.0-SNAPSHOT
 source env.sh build --skip-vault
+unset MAVEN_ARGS
 ./mvnw clean package
 ```
 

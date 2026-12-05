@@ -1,18 +1,23 @@
 name: Build and publish - pit-policies-api
 
 on:
-  push:
-    tags:
-      - 'v*'
-    branches:
-      - 'main'
-  pull_request:
-    branches:
-      - main
-  workflow_dispatch:
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_call:
+    inputs:
+      maven_handoff:
+        type: boolean
+        default: false
+      maven_dependencies:
+        type: string
+        default: '[]'
+      maven_reactor_poms:
+        type: string
+        default: '[]'
+      maven_manual_snapshots:
+        type: boolean
+        default: false
+      maven_pr_snapshots:
+        type: boolean
+        default: false
 
 env:
   BROKER_URL: https://broker.io.nrs.gov.bc.ca
@@ -44,6 +49,7 @@ jobs:
       contents: read
       packages: write
       pull-requests: read
+      actions: read
     outputs:
       project_version: ${{ steps.set-build-output-parameters.outputs.project_version }}
       intention_id: ${{ steps.set-intention-id.outputs.intention_id }}
@@ -59,8 +65,8 @@ jobs:
         with:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEFAULT_VERSION: ${{ env.DEFAULT_VERSION }}
-          MANUAL_SNAPSHOT: 'true'
-          STANDARD_SNAPSHOT: 'true'
+          MANUAL_SNAPSHOT: ${{ inputs.maven_handoff && inputs.maven_manual_snapshots }}
+          STANDARD_SNAPSHOT: ${{ inputs.maven_handoff && (inputs.maven_manual_snapshots || inputs.maven_pr_snapshots) }}
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -76,21 +82,74 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
           cache: maven
+      - name: Restore Maven dependencies from this run
+        if: ${{ inputs.maven_handoff }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/maven-repository"
+          jq -e 'type == "array" and all(.[]; type == "string")' <<< "$MAVEN_DEPENDENCIES" > /dev/null
+          while IFS= read -r name; do
+            [[ -z "$name" ]] && continue
+            if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+              echo "::error::Invalid Maven dependency name: $name"
+              exit 1
+            fi
+            download="$RUNNER_TEMP/maven-download/$name"
+            mkdir -p "$download"
+            gh run download "$GITHUB_RUN_ID" --name "maven-$name" --dir "$download"
+            if [[ -n "$(find "$download" -type l -print -quit)" ]]; then
+              echo "::error::Maven dependency artifact contains a symbolic link: $name"
+              exit 1
+            fi
+            if [[ -z "$(find "$download" -type f -print -quit)" ]]; then
+              echo "::error::Maven dependency artifact is empty: $name"
+              exit 1
+            fi
+            while IFS= read -r -d '' file; do
+              relative="${file#"$download"/}"
+              target="$RUNNER_TEMP/maven-repository/$relative"
+              if [[ -e "$target" ]]; then
+                if ! cmp -s "$file" "$target"; then
+                  echo "::error::Conflicting Maven dependency artifact: $relative"
+                  exit 1
+                fi
+              else
+                mkdir -p "$(dirname "$target")"
+                cp "$file" "$target"
+              fi
+            done < <(find "$download" -type f -print0)
+          done < <(jq -r '.[]' <<< "$MAVEN_DEPENDENCIES")
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAVEN_DEPENDENCIES: ${{ inputs.maven_dependencies }}
       - name: Set build output parameters
         id: set-build-output-parameters
         run: |
           source ./env.sh build ./ --skip-vault
+          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+            unset MAVEN_ARGS
+          fi
           echo "project_version=${VERSION}" >> $GITHUB_OUTPUT
-          artifact_id="$(./mvnw --file "./pom.xml" --projects "cirras-policies-api-rest-endpoints" help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
-          package_type="$(./mvnw --file "./pom.xml" --projects "cirras-policies-api-rest-endpoints" help:evaluate -Dexpression=project.packaging -q -DforceStdout)"
-          echo "artifact_id=${artifact_id}" >> "$GITHUB_OUTPUT"
-          echo "package_type=${package_type}" >> "$GITHUB_OUTPUT"
+          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+            artifact_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$COMPONENT_POM" --non-recursive help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
+            package_type="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$COMPONENT_POM" --non-recursive help:evaluate -Dexpression=project.packaging -q -DforceStdout)"
+            echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+            echo "package_type=$package_type" >> "$GITHUB_OUTPUT"
+          else
+          echo "artifact_id=$(./mvnw help:evaluate -Dexpression=project.artifactId -q -DforceStdout)" >> $GITHUB_OUTPUT
+          echo "package_type=$(./mvnw help:evaluate -Dexpression=project.packaging -q -DforceStdout)" >> $GITHUB_OUTPUT
+          fi
           echo "git_commit=$(git rev-parse --verify HEAD)" >> $GITHUB_OUTPUT
           echo "build_guid=uuid::$(uuidgen)" >> $GITHUB_OUTPUT
         env:
           VERSION: ${{ steps.version-detect.outputs.version }}
-          GITHUB_USERNAME: ${{ github.actor }}
+          MAVEN_HANDOFF: ${{ inputs.maven_handoff }}
+          COMPONENT_POM: "cirras-policies-api-rest-endpoints/pom.xml"
+          GITHUB_USERNAME: ${{ inputs.maven_handoff && github.actor || '' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
       - name: Build intention
         if: ${{ env.BROKER_ENABLED == 'true' }}
         run: sh ./.github/workflows/build-intention-pit-policies-api.sh
@@ -129,10 +188,15 @@ jobs:
         working-directory: ./
         run: |
           source ./env.sh build ./ --skip-vault
+          maven_repo_args=()
+          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+            unset MAVEN_ARGS
+            maven_repo_args+=("-Dmaven.repo.local=$RUNNER_TEMP/maven-repository")
+          fi
           PACKAGE_DIR="${PUBLISH_DIR:-dist}"
           PACKAGE_DIR="${PACKAGE_DIR%% *}"
-          ./mvnw --batch-mode -Dmaven.test.skip=true clean package -Dpublish.dir="$PACKAGE_DIR"
-          ARTIFACT_ROOT="./cirras-policies-api-rest-endpoints/"
+          ./mvnw --batch-mode --file pom.xml --projects cirras-policies-persistence,cirras-policies-service-api,cirras-policies-api-rest-endpoints -Dmaven.test.skip=true clean package -Dpublish.dir="$PACKAGE_DIR" "${maven_repo_args[@]}"
+          ARTIFACT_ROOT="cirras-policies-api-rest-endpoints/"
           ARTIFACT_FILE="$ARTIFACT_ROOT""target/${ARTIFACT_ID}-${PROJECT_VERSION}.${PACKAGE_TYPE}"
           if [ ! -f "$ARTIFACT_FILE" ]; then
             echo "::error ::Expected Maven output not found: $ARTIFACT_FILE"
@@ -142,7 +206,8 @@ jobs:
           mkdir -p "$PACKAGE_DIR"
           unzip -o "$ARTIFACT_FILE" -d "$PACKAGE_DIR"
         env:
-          GITHUB_USERNAME: ${{ github.actor }}
+          GITHUB_USERNAME: ${{ inputs.maven_handoff && github.actor || '' }}
+          MAVEN_HANDOFF: ${{ inputs.maven_handoff }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
           ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
@@ -177,24 +242,80 @@ jobs:
           ARTIFACT_SHA256: ${{ steps.publish-artifact.outputs.artifact_sha256 }}
           ARTIFACT_SIZE: ${{ steps.publish-artifact.outputs.artifact_size }}
           BUILD_TOKEN: ${{ env.ACTION_TOKEN_BUILD }}
-      - name: Publish Maven libraries
-        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) || (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository) }}
+      - name: Publish library artifact
+        if: ${{ 'service' == 'library' }}
         working-directory: ./
         run: |
           source ./env.sh build ./ --skip-vault
-          ./mvnw --batch-mode -Dmaven.test.skip=true \
-            -Drevision="$VERSION" \
-            --file './pom.xml' \
-            --projects '.,cirras-policies-api-rest-client,cirras-policies-api-rest-common,cirras-policies-model' \
-            clean package org.apache.maven.plugins:maven-deploy-plugin:3.1.4:deploy \
-            -DaltDeploymentRepository="github::https://maven.pkg.github.com/${GITHUB_REPOSITORY}" \
-            -DdeployAtEnd=true
+          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+            unset MAVEN_ARGS
+          fi
+          PACKAGE_DIR="${PUBLISH_DIR:-dist}"
+          PACKAGE_DIR="${PACKAGE_DIR%% *}"
+          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+            maven_args=(--batch-mode --file pom.xml --projects cirras-policies-persistence,cirras-policies-service-api,cirras-policies-api-rest-endpoints -Dmaven.test.skip=true clean package)
+            deploy_goals=0
+            for i in "${!maven_args[@]}"; do
+              case "${maven_args[$i]}" in
+                --file|-f|-f?*|--file=*|--projects|-pl|-pl?*|--projects=*|--also-make|--also-make-dependents|-am|-amd|--resume-from|-rf|-rf?*|--resume-from=*)
+                  echo "::error::Maven handoff selects the catalog component POM; remove Maven project-selection arguments."
+                  exit 1
+                  ;;
+                deploy:*|org.apache.maven.plugins:maven-deploy-plugin:*)
+                  echo "::error::Maven handoff does not allow explicit deploy plugin goals."
+                  exit 1
+                  ;;
+              esac
+              if [[ "${maven_args[$i]}" == "deploy" ]]; then
+                deploy_goals=$((deploy_goals + 1))
+                if [[ "$PUBLISH_MAVEN" != "true" ]]; then
+                  maven_args[$i]=install
+                fi
+              fi
+            done
+            if [[ "$deploy_goals" != "1" ]]; then
+              echo "::error::Maven handoff requires exactly one deploy lifecycle goal in mavenBuildCommand."
+              exit 1
+            fi
+            jq -e 'type == "array" and all(.[]; type == "string" and length > 0)' <<< "$MAVEN_REACTOR_POMS" > /dev/null
+            maven_args+=(--file "$COMPONENT_POM" "-Dmaven.repo.local=$RUNNER_TEMP/maven-repository")
+            if [[ "$(jq 'length' <<< "$MAVEN_REACTOR_POMS")" == "0" ]]; then
+              maven_args+=(--non-recursive)
+            else
+              reactor_poms=("$COMPONENT_POM")
+              while IFS= read -r pom; do reactor_poms+=("$pom"); done < <(jq -r '.[]' <<< "$MAVEN_REACTOR_POMS")
+              reactor_projects=()
+              for pom in "${reactor_poms[@]}"; do
+                group_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$pom" --non-recursive help:evaluate -Dexpression=project.groupId -q -DforceStdout)"
+                artifact_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$pom" --non-recursive help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
+                if [[ ! "$group_id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ || ! "$artifact_id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+                  echo "::error::Invalid reactor project coordinates: $group_id:$artifact_id"
+                  exit 1
+                fi
+                reactor_projects+=("$group_id:$artifact_id")
+              done
+              projects="$(IFS=,; echo "${reactor_projects[*]}")"
+              maven_args+=(--projects "$projects")
+            fi
+            if [[ "$PUBLISH_MAVEN" == "true" ]]; then
+              maven_args+=("-DaltDeploymentRepository=github::https://maven.pkg.github.com/$GITHUB_REPOSITORY" "-DdeployAtEnd=true")
+            fi
+            ./mvnw "${maven_args[@]}" -Dpublish.dir="$PACKAGE_DIR"
+          else
+          ./mvnw --batch-mode --file pom.xml --projects cirras-policies-persistence,cirras-policies-service-api,cirras-policies-api-rest-endpoints -Dmaven.test.skip=true clean package -Dpublish.dir="$PACKAGE_DIR"
+          fi
         env:
           VERSION: ${{ steps.version-detect.outputs.version }}
-          GITHUB_USERNAME: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_USERNAME: ${{ inputs.maven_handoff && github.actor || '' }}
+          MAVEN_HANDOFF: ${{ inputs.maven_handoff }}
+          COMPONENT_POM: "cirras-policies-api-rest-endpoints/pom.xml"
+          MAVEN_REACTOR_POMS: ${{ inputs.maven_reactor_poms }}
+          PUBLISH_MAVEN: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (inputs.maven_manual_snapshots && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) || (inputs.maven_pr_snapshots && github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository) }}
           ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
           ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_URL: ${{ github.repositoryUrl }}
       - name: Close intention
         if: ${{ success() && env.INTENTION_TOKEN != '' && env.BROKER_ENABLED == 'true' }}
         uses: bcgov-nr/action-broker-intention-close@v3
