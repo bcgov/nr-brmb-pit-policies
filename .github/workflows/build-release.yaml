@@ -1,0 +1,40 @@
+name: Build and publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  actions: read
+  contents: read
+  packages: write
+  pull-requests: read
+
+jobs:
+  pit-policies-api:
+    uses: ./.github/workflows/build-release-pit-policies-api.yaml
+    needs: [pit-policies-libraries]
+    with:
+      maven_handoff: true
+      maven_dependencies: '["pit-policies-libraries"]'
+      maven_manual_snapshots: false
+      maven_pr_snapshots: false
+    secrets: inherit
+  pit-policies-libraries:
+    uses: ./.github/workflows/build-release-pit-policies-libraries.yaml
+    with:
+      maven_handoff: true
+      maven_dependencies: '[]'
+      maven_reactor_poms: '["cirras-policies-model/pom.xml","cirras-policies-api-rest-common/pom.xml","cirras-policies-api-rest-client/pom.xml"]'
+      maven_manual_snapshots: false
+      maven_pr_snapshots: false
+    secrets: inherit

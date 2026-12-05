@@ -1,0 +1,392 @@
+name: Build and publish - pit-policies-libraries
+
+on:
+  workflow_call:
+    inputs:
+      maven_handoff:
+        type: boolean
+        default: false
+      maven_dependencies:
+        type: string
+        default: '[]'
+      maven_reactor_poms:
+        type: string
+        default: '[]'
+      maven_manual_snapshots:
+        type: boolean
+        default: false
+      maven_pr_snapshots:
+        type: boolean
+        default: false
+
+env:
+  BROKER_URL: https://broker.io.nrs.gov.bc.ca
+  BROKER_JWT: ''
+  SERVICE_PROJECT: brmb
+  SERVICE_NAME: pit-policies-libraries
+  DEFAULT_VERSION: ${{ vars.DEFAULT_VERSION || '0.0.0' }}-SNAPSHOT
+
+jobs:
+  preflight:
+    name: Preflight
+    uses: ./.github/workflows/preflight.yaml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      preflight_context: build
+      catalog_info: catalog-parent/catalog-info.yaml
+    secrets:
+      token: ''
+  build-publish:
+    name: Build and publish
+    env:
+      BROKER_ENABLED: ${{ needs.preflight.outputs.broker_enabled }}
+    runs-on: >-
+      ${{ fromJSON(needs.preflight.outputs.broker_enabled == 'true' && '{"group":"Larger Runners - OpenShift Static-IP"}' || '"ubuntu-latest"') }}
+    needs: preflight
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: read
+      actions: read
+    outputs:
+      project_version: ${{ steps.set-build-output-parameters.outputs.project_version }}
+      intention_id: ${{ steps.set-intention-id.outputs.intention_id }}
+    if: ${{ needs.preflight.outputs.can_rebuild == 'true' }}
+    steps:
+      - name: Sparse checkout actions
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: '.github/actions/version-detect'
+      - name: Version detect
+        id: version-detect
+        uses: ./.github/actions/version-detect
+        with:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEFAULT_VERSION: ${{ env.DEFAULT_VERSION }}
+          MANUAL_SNAPSHOT: ${{ inputs.maven_handoff && inputs.maven_manual_snapshots }}
+          STANDARD_SNAPSHOT: ${{ inputs.maven_handoff && (inputs.maven_manual_snapshots || inputs.maven_pr_snapshots) }}
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+            fetch-depth: 0
+            fetch-tags: true
+            ref: ${{ steps.version-detect.outputs.checkout_ref }}
+      - name: Setup ORAS
+        if: ${{ 'library' != 'library' || false }}
+        uses: oras-project/setup-oras@v2
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+      - name: Restore Maven dependencies from this run
+        if: ${{ inputs.maven_handoff }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/maven-repository"
+          jq -e 'type == "array" and all(.[]; type == "string")' <<< "$MAVEN_DEPENDENCIES" > /dev/null
+          while IFS= read -r name; do
+            [[ -z "$name" ]] && continue
+            if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+              echo "::error::Invalid Maven dependency name: $name"
+              exit 1
+            fi
+            download="$RUNNER_TEMP/maven-download/$name"
+            mkdir -p "$download"
+            gh run download "$GITHUB_RUN_ID" --name "maven-$name" --dir "$download"
+            if [[ -n "$(find "$download" -type l -print -quit)" ]]; then
+              echo "::error::Maven dependency artifact contains a symbolic link: $name"
+              exit 1
+            fi
+            if [[ -z "$(find "$download" -type f -print -quit)" ]]; then
+              echo "::error::Maven dependency artifact is empty: $name"
+              exit 1
+            fi
+            while IFS= read -r -d '' file; do
+              relative="${file#"$download"/}"
+              target="$RUNNER_TEMP/maven-repository/$relative"
+              if [[ -e "$target" ]]; then
+                if ! cmp -s "$file" "$target"; then
+                  echo "::error::Conflicting Maven dependency artifact: $relative"
+                  exit 1
+                fi
+              else
+                mkdir -p "$(dirname "$target")"
+                cp "$file" "$target"
+              fi
+            done < <(find "$download" -type f -print0)
+          done < <(jq -r '.[]' <<< "$MAVEN_DEPENDENCIES")
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAVEN_DEPENDENCIES: ${{ inputs.maven_dependencies }}
+      - name: Set build output parameters
+        id: set-build-output-parameters
+        run: |
+          source ./env.sh build ./catalog-parent --skip-vault
+          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+            unset MAVEN_ARGS
+          fi
+          echo "project_version=${VERSION}" >> $GITHUB_OUTPUT
+          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+            artifact_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$COMPONENT_POM" --non-recursive help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
+            package_type="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$COMPONENT_POM" --non-recursive help:evaluate -Dexpression=project.packaging -q -DforceStdout)"
+            echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+            echo "package_type=$package_type" >> "$GITHUB_OUTPUT"
+          else
+          echo "artifact_id=$(./mvnw help:evaluate -Dexpression=project.artifactId -q -DforceStdout)" >> $GITHUB_OUTPUT
+          echo "package_type=$(./mvnw help:evaluate -Dexpression=project.packaging -q -DforceStdout)" >> $GITHUB_OUTPUT
+          fi
+          echo "git_commit=$(git rev-parse --verify HEAD)" >> $GITHUB_OUTPUT
+          echo "build_guid=uuid::$(uuidgen)" >> $GITHUB_OUTPUT
+        env:
+          VERSION: ${{ steps.version-detect.outputs.version }}
+          MAVEN_HANDOFF: ${{ inputs.maven_handoff }}
+          COMPONENT_POM: "pom.xml"
+          GITHUB_USERNAME: ${{ inputs.maven_handoff && github.actor || '' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+      - name: Build intention
+        if: ${{ env.BROKER_ENABLED == 'true' }}
+        run: sh ./.github/workflows/build-intention-pit-policies-libraries.sh
+        env:
+          EVENT_REASON: Build ${{ github.ref_name }}
+          GITHUB_REPOSITORY: ${{ github.repository}}
+          GITHUB_RUN_ID: ${{ github.run_id}}
+          PACKAGE_BUILD_GUID:  ${{ steps.set-build-output-parameters.outputs.build_guid }}
+          PACKAGE_BUILD_NUMBER: ${{ github.run_number }}
+          PACKAGE_BUILD_VERSION: ${{ steps.set-build-output-parameters.outputs.git_commit }}
+          PACKAGE_TYPE: ${{ 'library' != 'library' && 'application/vnd.oci.image.layer.v1.tar+gzip' || steps.set-build-output-parameters.outputs.package_type }}
+          PACKAGE_VERSION: ${{ steps.set-build-output-parameters.outputs.project_version }}
+      - name: Open intention
+        if: ${{ env.BROKER_ENABLED == 'true' }}
+        uses: bcgov-nr/action-broker-intention-open@v2
+        with:
+          broker_jwt: ${{ env.BROKER_JWT }}
+          intention_path: intention.json
+          quickstart: true
+      - name: Echo intention ID for deploy job
+        id: set-intention-id
+        if: ${{ env.BROKER_ENABLED == 'true' }}
+        run: |
+          echo "intention_id=${INTENTION_ID}" >> $GITHUB_OUTPUT
+        env:
+          INTENTION_ID: ${{ env.INTENTION_ID }}
+      - name: Pull static artifacts
+        if: ${{ 'library' != 'library' && false }}
+        uses: ./.github/actions/pull-static-artifacts
+        with:
+          oci_artifacts: '[]'
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          working_directory: ./catalog-parent
+      - name: Build artifact
+        if: ${{ 'library' != 'library' }}
+        working-directory: ./
+        run: |
+          source ./env.sh build ./catalog-parent --skip-vault
+          maven_repo_args=()
+          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+            unset MAVEN_ARGS
+            maven_repo_args+=("-Dmaven.repo.local=$RUNNER_TEMP/maven-repository")
+          fi
+          PACKAGE_DIR="${PUBLISH_DIR:-catalog-parent/dist}"
+          PACKAGE_DIR="${PACKAGE_DIR%% *}"
+          ./mvnw --batch-mode -Dmaven.test.skip=true clean deploy -Dpublish.dir="$PACKAGE_DIR" "${maven_repo_args[@]}"
+          ARTIFACT_ROOT="./catalog-parent/../"
+          ARTIFACT_FILE="$ARTIFACT_ROOT""target/${ARTIFACT_ID}-${PROJECT_VERSION}.${PACKAGE_TYPE}"
+          if [ ! -f "$ARTIFACT_FILE" ]; then
+            echo "::error ::Expected Maven output not found: $ARTIFACT_FILE"
+            exit 1
+          fi
+          rm -rf "$PACKAGE_DIR"
+          mkdir -p "$PACKAGE_DIR"
+          unzip -o "$ARTIFACT_FILE" -d "$PACKAGE_DIR"
+        env:
+          GITHUB_USERNAME: ${{ inputs.maven_handoff && github.actor || '' }}
+          MAVEN_HANDOFF: ${{ inputs.maven_handoff }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+          PROJECT_VERSION: ${{ steps.set-build-output-parameters.outputs.project_version }}
+          PROJECT_TAG: ${{ steps.set-build-output-parameters.outputs.project_version }}
+          ARTIFACT_ID: ${{ steps.set-build-output-parameters.outputs.artifact_id }}
+          PACKAGE_TYPE: ${{ steps.set-build-output-parameters.outputs.package_type }}
+          VERSION: ${{ steps.version-detect.outputs.version }}
+      - name: Publish artifact
+        if: ${{ 'library' != 'library' }}
+        id: publish-artifact
+        uses: ./.github/actions/oci-publish
+        with:
+          service_name: pit-policies-libraries
+          license: Apache-2.0
+          project_tag: ${{ steps.set-build-output-parameters.outputs.project_version }}
+          publish_dir:
+          working_directory: ./catalog-parent
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Send build info
+        if: ${{ 'library' != 'library' && env.BROKER_ENABLED == 'true' }}
+        run: |
+          curl -s -X POST ${{ env.BROKER_URL }}/v1/intention/action/patch \
+              -H 'Content-Type: application/json' \
+              -H 'X-Broker-Token: '"${BUILD_TOKEN}"'' \
+              --retry 2 \
+              --max-time 30 \
+              --connect-timeout 10 \
+              --retry-delay 5 \
+              -d '{"package":{"checksum": "sha256:'${ARTIFACT_SHA256}'", "size": '${ARTIFACT_SIZE}'}}'
+        env:
+          ARTIFACT_SHA256: ${{ steps.publish-artifact.outputs.artifact_sha256 }}
+          ARTIFACT_SIZE: ${{ steps.publish-artifact.outputs.artifact_size }}
+          BUILD_TOKEN: ${{ env.ACTION_TOKEN_BUILD }}
+      - name: Publish library artifact
+        if: ${{ 'library' == 'library' }}
+        working-directory: ./
+        run: |
+          source ./env.sh build ./catalog-parent --skip-vault
+          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+            unset MAVEN_ARGS
+          fi
+          PACKAGE_DIR="${PUBLISH_DIR:-catalog-parent/dist}"
+          PACKAGE_DIR="${PACKAGE_DIR%% *}"
+          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+            maven_args=(--batch-mode -Dmaven.test.skip=true clean deploy)
+            deploy_goals=0
+            for i in "${!maven_args[@]}"; do
+              case "${maven_args[$i]}" in
+                --file|-f|-f?*|--file=*|--projects|-pl|-pl?*|--projects=*|--also-make|--also-make-dependents|-am|-amd|--resume-from|-rf|-rf?*|--resume-from=*)
+                  echo "::error::Maven handoff selects the catalog component POM; remove Maven project-selection arguments."
+                  exit 1
+                  ;;
+                deploy:*|org.apache.maven.plugins:maven-deploy-plugin:*)
+                  echo "::error::Maven handoff does not allow explicit deploy plugin goals."
+                  exit 1
+                  ;;
+              esac
+              if [[ "${maven_args[$i]}" == "deploy" ]]; then
+                deploy_goals=$((deploy_goals + 1))
+                if [[ "$PUBLISH_MAVEN" != "true" ]]; then
+                  maven_args[$i]=install
+                fi
+              fi
+            done
+            if [[ "$deploy_goals" != "1" ]]; then
+              echo "::error::Maven handoff requires exactly one deploy lifecycle goal in mavenBuildCommand."
+              exit 1
+            fi
+            jq -e 'type == "array" and all(.[]; type == "string" and length > 0)' <<< "$MAVEN_REACTOR_POMS" > /dev/null
+            maven_args+=(--file "$COMPONENT_POM" "-Dmaven.repo.local=$RUNNER_TEMP/maven-repository")
+            if [[ "$(jq 'length' <<< "$MAVEN_REACTOR_POMS")" == "0" ]]; then
+              maven_args+=(--non-recursive)
+            else
+              reactor_poms=("$COMPONENT_POM")
+              while IFS= read -r pom; do reactor_poms+=("$pom"); done < <(jq -r '.[]' <<< "$MAVEN_REACTOR_POMS")
+              reactor_projects=()
+              for pom in "${reactor_poms[@]}"; do
+                group_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$pom" --non-recursive help:evaluate -Dexpression=project.groupId -q -DforceStdout)"
+                artifact_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$pom" --non-recursive help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
+                if [[ ! "$group_id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ || ! "$artifact_id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+                  echo "::error::Invalid reactor project coordinates: $group_id:$artifact_id"
+                  exit 1
+                fi
+                reactor_projects+=("$group_id:$artifact_id")
+              done
+              projects="$(IFS=,; echo "${reactor_projects[*]}")"
+              maven_args+=(--projects "$projects")
+            fi
+            if [[ "$PUBLISH_MAVEN" == "true" ]]; then
+              maven_args+=("-DaltDeploymentRepository=github::https://maven.pkg.github.com/$GITHUB_REPOSITORY" "-DdeployAtEnd=true")
+            fi
+            ./mvnw "${maven_args[@]}" -Dpublish.dir="$PACKAGE_DIR"
+          else
+          ./mvnw --batch-mode -Dmaven.test.skip=true clean deploy -Dpublish.dir="$PACKAGE_DIR"
+          fi
+        env:
+          VERSION: ${{ steps.version-detect.outputs.version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_USERNAME: ${{ inputs.maven_handoff && github.actor || '' }}
+          MAVEN_HANDOFF: ${{ inputs.maven_handoff }}
+          COMPONENT_POM: "pom.xml"
+          MAVEN_REACTOR_POMS: ${{ inputs.maven_reactor_poms }}
+          PUBLISH_MAVEN: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (inputs.maven_manual_snapshots && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) || (inputs.maven_pr_snapshots && github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository) }}
+          ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_URL: ${{ github.repositoryUrl }}
+      - name: Stage Maven artifact for this run
+        if: ${{ inputs.maven_handoff }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -e 'type == "array" and all(.[]; type == "string" and length > 0)' <<< "$MAVEN_REACTOR_POMS" > /dev/null
+          reactor_poms=("$COMPONENT_POM")
+          while IFS= read -r pom; do reactor_poms+=("$pom"); done < <(jq -r '.[]' <<< "$MAVEN_REACTOR_POMS")
+          for pom in "${reactor_poms[@]}"; do
+            group_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$pom" --non-recursive help:evaluate -Dexpression=project.groupId -q -DforceStdout)"
+            artifact_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$pom" --non-recursive help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
+            version="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$pom" --non-recursive help:evaluate -Dexpression=project.version -q -DforceStdout)"
+            for value in "$group_id" "$artifact_id" "$version"; do
+              if [[ ! "$value" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+                echo "::error::Invalid Maven artifact coordinates: $value"
+                exit 1
+              fi
+            done
+            artifact_path="${group_id//.//}/$artifact_id/$version"
+            source_path="$RUNNER_TEMP/maven-repository/$artifact_path"
+            if [[ ! -d "$source_path" ]]; then
+              echo "::error::The Maven build did not install $group_id:$artifact_id:$version."
+              exit 1
+            fi
+            mkdir -p "$RUNNER_TEMP/maven-artifacts/$(dirname "$artifact_path")"
+            cp -R "$source_path" "$RUNNER_TEMP/maven-artifacts/$artifact_path"
+          done
+        env:
+          COMPONENT_POM: "pom.xml"
+          MAVEN_REACTOR_POMS: ${{ inputs.maven_reactor_poms }}
+          VERSION: ${{ steps.version-detect.outputs.version }}
+          GITHUB_USERNAME: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+      - name: Upload Maven artifact for this run
+        if: ${{ inputs.maven_handoff }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: maven-pit-policies-libraries
+          path: ${{ runner.temp }}/maven-artifacts
+          if-no-files-found: error
+      - name: Close intention
+        if: ${{ success() && env.INTENTION_TOKEN != '' && env.BROKER_ENABLED == 'true' }}
+        uses: bcgov-nr/action-broker-intention-close@v3
+        with:
+          intention_token: ${{ env.INTENTION_TOKEN }}
+      - name: Close intention (Failure)
+        if: ${{ failure() && env.INTENTION_TOKEN != '' && env.BROKER_ENABLED == 'true' }}
+        uses: bcgov-nr/action-broker-intention-close@v3
+        with:
+          intention_token: ${{ env.INTENTION_TOKEN }}
+          outcome: failure
+      - name: Generate build summary
+        if: always()
+        run: |
+          cat >> $GITHUB_STEP_SUMMARY << EOF
+          # Build Summary
+
+          | | |
+          | - | - |
+          | **Ref** | \`${{ env.CHECKOUT_REF }}\` |
+          | **Commit** | [${COMMIT_HASH:0:7}](https://github.com/${{ github.repository }}/tree/${COMMIT_HASH}) |
+          | **Version** | ${PROJECT_VERSION} |
+
+          EOF
+          if [ "library" != "library" ]; then
+            echo "| **Artifact SHA256** | ${ARTIFACT_SHA256} |" >> $GITHUB_STEP_SUMMARY
+          fi
+        env:
+          CHECKOUT_REF: ${{ steps.version-detect.outputs.checkout_ref }}
+          COMMIT_HASH: ${{ steps.set-build-output-parameters.outputs.git_commit }}
+          PROJECT_VERSION: ${{ steps.set-build-output-parameters.outputs.project_version }}
+          ARTIFACT_SHA256: ${{ steps.publish-artifact.outputs.artifact_sha256 || 'N/A' }}
