@@ -5,9 +5,10 @@
 	<groupId>ca.bc.gov.mal.cirras.policies</groupId>
 	<artifactId>cirras-policies-api-parent</artifactId>
 	<name>cirras-policies-api-parent</name>
-	<version>1.15.0-SNAPSHOT</version>
+	<version>${revision}</version>
 	<packaging>pom</packaging>
 	<properties>
+		<revision>1.15.0-SNAPSHOT</revision>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		<java-source-version>21</java-source-version>
 		<java-target-version>21</java-target-version>
@@ -24,6 +25,69 @@
 		<module>cirras-policies-api-rest-endpoints</module>
 		<module>cirras-policies-persistence</module>
 	</modules>
+	<repositories>
+		<repository>
+			<id>nr-artifactory</id>
+			<name>NR Artifactory</name>
+			<url>https://artifacts.developer.gov.bc.ca/artifactory/cc20-gen-maven-local</url>
+			<releases>
+				<enabled>true</enabled>
+			</releases>
+			<snapshots>
+				<enabled>false</enabled>
+			</snapshots>
+		</repository>
+		<repository>
+		    <id>github</id>
+		    <name>nr-brmb-pit-common</name>
+		    <url>https://maven.pkg.github.com/bcgov/nr-brmb-pit-common</url>
+		    <snapshots>
+		    	<enabled>true</enabled>
+		    </snapshots>
+		</repository>
+	</repositories>
+	<build>
+		<plugins>
+			<plugin>
+				<groupId>org.codehaus.mojo</groupId>
+				<artifactId>flatten-maven-plugin</artifactId>
+				<version>1.1.0</version>
+				<configuration>
+					<updatePomFile>true</updatePomFile>
+					<flattenMode>resolveCiFriendliesOnly</flattenMode>
+				</configuration>
+				<executions>
+					<execution>
+						<id>flatten</id>
+						<phase>process-resources</phase>
+						<goals>
+							<goal>flatten</goal>
+						</goals>
+					</execution>
+					<execution>
+						<id>flatten.clean</id>
+						<phase>clean</phase>
+						<goals>
+							<goal>clean</goal>
+						</goals>
+					</execution>
+				</executions>
+			</plugin>
+		</plugins>
+	</build>
+	<profiles>
+		<profile>
+			<id>version-from-env</id>
+			<activation>
+				<property>
+					<name>env.VERSION</name>
+				</property>
+			</activation>
+			<properties>
+				<revision>${env.VERSION}</revision>
+			</properties>
+		</profile>
+	</profiles>
 	<dependencyManagement>
 		<dependencies>
 

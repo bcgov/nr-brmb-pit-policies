@@ -1,0 +1,23 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: pit-policies-api
+  title: PIT Policies API
+  description: Production Insurance Tools Policies API
+  tags:
+    - java
+    - api
+  annotations:
+    license: Apache-2.0
+    github.com/project-slug: bcgov/nr-brmb-pit-policies
+spec:
+  system: brmb
+  type: service
+  lifecycle: production
+  owner: BRMB
+---
+apiVersion: backstage.io/v1alpha1
+kind: System
+metadata:
+  name: brmb
+  title: BRMB
