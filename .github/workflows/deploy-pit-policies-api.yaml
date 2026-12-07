@@ -1,0 +1,511 @@
+name: 'Deploy - pit-policies-api'
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      deploy_tag:
+        required: true
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SERVICE_PROJECT: BRMB
+  SERVICE_NAME: pit-policies-api
+  JOB: buildByToken/buildWithParameters?job=BRMB/pit-policies-api
+  URL: https://cd.io.nrs.gov.bc.ca
+  PACKAGE_REPO: ghcr.io/${{ github.repository }}/pit-policies-api
+
+jobs:
+  deploy-pre-release-build:
+    name: Trigger ${{ inputs.environment }} deployment
+    if: ${{ ! startsWith(github.ref, 'refs/tags/') }}
+    runs-on:
+      group: Larger Runners - OpenShift Static-IP
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+    outputs:
+      project_version: ${{ steps.set-build-output.outputs.project_version }}
+      build_guid: ${{ steps.set-build-output.outputs.build_guid }}
+      build_number: ${{ steps.set-build-output.outputs.build_number }}
+      artifact_name: ${{ steps.set-build-output.outputs.artifact_name }}
+      artifact_sha256: ${{ steps.set-build-output.outputs.artifact_sha256 }}
+      download_url: ${{ steps.set-download-url.outputs.download_url }}
+      checkout_ref: ${{ steps.lookup-pr-merge-ref.outputs.checkout_ref }}
+      build_version: ${{ steps.set-build-output.outputs.build_version }}
+    steps:
+      - name: Lookup PR Merge Ref
+        id: lookup-pr-merge-ref
+        run: |
+          if [[ ${{ github.ref_name != 'main' }} = true ]]; then
+            RESPONSE=$(curl -s "https://api.github.com/repos/bcgov/nr-brmb-pit-policies/pulls?head=bcgov:${{ github.ref_name }}&state=open&base=main" \
+              -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+              -H "Accept: application/vnd.github+json")
+            PULL_REQUEST_NUMBER=$(echo "${RESPONSE}" | jq -r .[0].number)
+            RESPONSE=$(curl -s "https://api.github.com/repos/bcgov/nr-brmb-pit-policies/pulls/$PULL_REQUEST_NUMBER" \
+              -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+              -H "Accept: application/vnd.github+json")
+            MERGEABLE=$(echo "${RESPONSE}" | jq -r .mergeable)
+            if [[ "$MERGEABLE" != "true" ]]; then
+              echo "::error ::Pull request #$PULL_REQUEST_NUMBER is not mergeable… aborted."
+              echo "This can be resolved by resolving the merge conflict with the main branch."
+              exit 1
+            fi
+            echo "build_sha=$(echo ${RESPONSE} | jq -r .merge_commit_sha)" >> $GITHUB_OUTPUT
+            echo "checkout_ref=refs/pull/${PULL_REQUEST_NUMBER}/merge" >> $GITHUB_OUTPUT
+          else
+            echo "build_sha=${{ github.sha }}" >> $GITHUB_OUTPUT
+            echo "checkout_ref=${{ github.ref }}" >> $GITHUB_OUTPUT
+          fi
+        env:
+          BROKER_URL: https://broker.io.nrs.gov.bc.ca
+          BROKER_JWT: ${{ secrets.BROKER_JWT }}
+          SERVICE_PROJECT: ${{ env.SERVICE_PROJECT }}
+          SERVICE_NAME: ${{ env.SERVICE_NAME }}
+      - name: Set build output
+        id: set-build-output
+        run: |
+          WHERE_QUERY=$(jq -rn \
+            --arg serviceProject "$SERVICE_PROJECT" \
+            --arg serviceName "$SERVICE_NAME" \
+            --arg buildSha "$BUILD_SHA" \
+            '{"actions.id":"build","actions.service.project":$serviceProject,"actions.service.name":$serviceName,"actions.package.buildVersion":$buildSha} | @uri')
+
+          RESPONSE=$(curl -s -X 'POST' \
+            "${BROKER_URL}/v1/intention/search?where=${WHERE_QUERY}&offset=0&limit=1" \
+            -H 'accept: application/json' \
+            -H 'Authorization: Bearer '"${BROKER_JWT}"'' \
+            -d '' \
+            --retry 2 \
+            --max-time 30 \
+            --connect-timeout 10 \
+            --retry-delay 5 \
+          )
+          if echo "$RESPONSE" | jq -e '.statusCode == 401' > /dev/null; then
+            echo "Status code is 401. This indicates an authorization error."
+            echo "Please check if your Broker Token is valid. Teams can generate a new one in Broker if needed."
+            echo "Link: https://broker.io.nrs.gov.bc.ca/browse/brokerAccount"
+            echo "Exiting..."
+            exit 1
+          fi
+          if [ "$(echo "$RESPONSE" | jq '.data | length')" -eq 0 ] || \
+             [ "$(echo "$RESPONSE" | jq '.data[].actions[].artifacts | length')" -eq 0 ]; then
+            echo
+            echo "============================================================"
+            echo "Error: Broker API response data is empty."
+            echo "------------------------------------------------------------"
+            echo "Explanation: No build information was found for this tag."
+            echo "Why it matters: The deployment cannot proceed without build metadata."
+            echo "Check if the most recent build completed and published the artifact to Broker."
+            echo "--- Broker API response below ---"
+            echo "$RESPONSE"
+            echo "============================================================"
+            echo
+            exit 1
+          fi
+          echo "project_version=$(echo ${RESPONSE} | jq -r '.data[].actions[].package.version')" >> $GITHUB_OUTPUT
+          echo "build_guid=$(echo ${RESPONSE} | jq -r '.data[].id')" >> $GITHUB_OUTPUT
+          echo "build_number=$(echo ${RESPONSE} | jq -r '.data[].actions[].package.buildNumber')" >> $GITHUB_OUTPUT
+          echo "build_version=$(echo ${RESPONSE} | jq -r '.data[].actions[].package.buildVersion')" >> $GITHUB_OUTPUT
+          echo "artifact_name=$(echo ${RESPONSE} | jq -r '.data[].actions[].artifacts[].name')" >> $GITHUB_OUTPUT
+          artifact_checksum=$(echo ${RESPONSE} | jq -r '.data[].actions[].artifacts[].checksum')
+          echo "artifact_sha256=${artifact_checksum#sha256:}" >> $GITHUB_OUTPUT
+        env:
+          BROKER_URL: https://broker.io.nrs.gov.bc.ca
+          BROKER_JWT: ${{ secrets.BROKER_JWT }}
+          SERVICE_PROJECT: ${{ env.SERVICE_PROJECT }}
+          SERVICE_NAME: ${{ env.SERVICE_NAME }}
+          BUILD_SHA: ${{ steps.lookup-pr-merge-ref.outputs.build_sha }}
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+            fetch-depth: 0
+            fetch-tags: true
+            ref: ${{ steps.lookup-pr-merge-ref.outputs.checkout_ref }}
+      - name: Set package download URL
+        id: set-download-url
+        run: |
+          DOWNLOAD_URL="${PACKAGE_REPO}:${PACKAGE_TAG}"
+          echo "${DOWNLOAD_URL}"
+          echo "download_url=$(echo ${DOWNLOAD_URL})" >> $GITHUB_OUTPUT
+        env:
+          PACKAGE_TAG: ${{ steps.lookup-pr-merge-ref.outputs.package_tag || steps.set-build-output.outputs.project_version }}
+          PACKAGE_REPO: ${{ env.PACKAGE_REPO }}
+  deploy-release-build:
+    name: Trigger deployment
+    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    runs-on:
+      group: Larger Runners - OpenShift Static-IP
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      project_version: ${{ steps.set-tag-output.outputs.project_version }}
+      build_guid: ${{ steps.set-tag-output.outputs.build_guid }}
+      build_number: ${{ steps.set-tag-output.outputs.build_number }}
+      artifact_name: ${{ steps.set-tag-output.outputs.artifact_name }}
+      artifact_sha256: ${{ steps.set-tag-output.outputs.artifact_sha256 }}
+      download_url: ${{ steps.set-download-url.outputs.download_url }}
+      checkout_ref: ${{ steps.set-tag-output.outputs.checkout_ref }}
+      build_version: ${{ steps.set-tag-output.outputs.build_version }}
+    steps:
+      - name: Set tag output
+        id: set-tag-output
+        run: |
+          TAG=${{ github.ref_name }}
+          PROJECT_VERSION=${TAG#v}
+          WHERE_QUERY=$(jq -rn \
+            --arg serviceProject "$SERVICE_PROJECT" \
+            --arg serviceName "$SERVICE_NAME" \
+            --arg projectVersion "$PROJECT_VERSION" \
+            '{"actions.id":"build","actions.service.project":$serviceProject,"actions.service.name":$serviceName,"actions.package.version":$projectVersion} | @uri')
+
+          RESPONSE=$(curl -s -X 'POST' \
+            "${BROKER_URL}/v1/intention/search?where=${WHERE_QUERY}&offset=0&limit=1" \
+            -H 'accept: application/json' \
+            -H 'Authorization: Bearer '"${BROKER_JWT}"'' \
+            -d '' \
+            --retry 2 \
+            --max-time 30 \
+            --connect-timeout 10 \
+            --retry-delay 5 \
+          )
+          if echo "$RESPONSE" | jq -e '.statusCode == 401' > /dev/null; then
+            echo "Status code is 401. This indicates an authorization error."
+            echo "Please check if your Broker Token is valid. Teams can generate a new one in Broker if needed."
+            echo "Link: https://broker.io.nrs.gov.bc.ca/browse/brokerAccount"
+            echo "Exiting..."
+            exit 1
+          fi
+          if [ "$(echo "$RESPONSE" | jq '.data | length')" -eq 0 ] || \
+             [ "$(echo "$RESPONSE" | jq '.data[].actions[].artifacts | length')" -eq 0 ]; then
+            echo
+            echo "============================================================"
+            echo "Error: Broker API response data is empty."
+            echo "------------------------------------------------------------"
+            echo "Explanation: No build information was found for this tag."
+            echo "Why it matters: The deployment cannot proceed without build metadata."
+            echo "Check if the most recent build completed and published the artifact to Broker."
+            echo "--- Broker API response below ---"
+            echo "$RESPONSE"
+            echo "============================================================"
+            echo
+            exit 1
+          fi
+          echo "project_tag=${TAG}" >> $GITHUB_OUTPUT
+          echo "project_version=${PROJECT_VERSION}" >> $GITHUB_OUTPUT
+          echo "checkout_ref=${{ github.ref }}" >> $GITHUB_OUTPUT
+          echo "build_version=$(echo ${RESPONSE} | jq -r '.data[].actions[].package.buildVersion')" >> $GITHUB_OUTPUT
+          echo "build_guid=$(echo ${RESPONSE} | jq -r '.data[].id')" >> $GITHUB_OUTPUT
+          echo "build_number=$(echo ${RESPONSE} | jq -r '.data[].actions[].package.buildNumber')" >> $GITHUB_OUTPUT
+          echo "artifact_name=$(echo ${RESPONSE} | jq -r '.data[].actions[].artifacts[].name')" >> $GITHUB_OUTPUT
+          artifact_checksum=$(echo ${RESPONSE} | jq -r '.data[].actions[].artifacts[].checksum')
+          echo "artifact_sha256=${artifact_checksum#sha256:}" >> $GITHUB_OUTPUT
+        env:
+          BROKER_URL: https://broker.io.nrs.gov.bc.ca
+          BROKER_JWT: ${{ secrets.BROKER_JWT }}
+          SERVICE_PROJECT: ${{ env.SERVICE_PROJECT }}
+          SERVICE_NAME: ${{ env.SERVICE_NAME }}
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+            fetch-depth: 0
+            fetch-tags: true
+            ref: ${{ steps.set-tag-output.outputs.checkout_ref || github.ref }}
+      - name: Set download URL
+        id: set-download-url
+        run: |
+          DOWNLOAD_URL="${PACKAGE_REPO}:${PACKAGE_TAG}"
+          echo "${DOWNLOAD_URL}"
+          echo "download_url=$(echo ${DOWNLOAD_URL})" >> $GITHUB_OUTPUT
+        env:
+          PACKAGE_TAG: ${{ steps.set-tag-output.outputs.project_version }}
+          PACKAGE_REPO: ${{ env.PACKAGE_REPO }}
+  submit-deployment-job:
+    name: Submit deployment job
+    if: |
+      always() &&
+      ((needs.deploy-pre-release-build.result == 'success' && needs.deploy-release-build.result == 'skipped') ||
+      (needs.deploy-pre-release-build.result == 'skipped' && needs.deploy-release-build.result == 'success'))
+    needs: [deploy-pre-release-build, deploy-release-build]
+    permissions:
+      actions: read
+      packages: read
+      contents: read
+    runs-on:
+      group: Larger Runners - OpenShift Static-IP
+    steps:
+      # See: https://github.com/bcgov/nr-polaris-pipelines
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+            fetch-depth: 0
+            fetch-tags: true
+            ref: ${{ github.ref }}
+      - name: Get deployment approver
+        id: get-deployment-approver
+        run: |
+          set -e
+          ENVIRONMENT="${{ inputs.environment }}"
+          REPO="${{ github.repository }}"
+
+          # Get environment info from the repo's deployment environments endpoint
+          ENV_INFO=$(gh api repos/${REPO}/environments/${ENVIRONMENT})
+          REVIEWERS=$(echo "$ENV_INFO" | jq -r '.protection_rules[]? | select(.reviewers != null) | .reviewers[0] // false')
+          if [[ -z "$REVIEWERS" ]]; then
+            REVIEWERS_REQUIRED=false
+          else
+            REVIEWERS_REQUIRED=true
+          fi
+
+          if [[ "$REVIEWERS_REQUIRED" == "true" ]]; then
+            # Reviewers are required, get the approver from approvals endpoint
+            RUN_ID="${{ github.run_id }}"
+            APPROVALS_JSON=$(gh api repos/${REPO}/actions/runs/${RUN_ID}/approvals)
+            APPROVER_ID=$(echo "$APPROVALS_JSON" | jq -r --arg ENVIRONMENT "$ENVIRONMENT" \
+              '.[] | select(.environments[]?.name == $ENVIRONMENT) | .user.id // empty')
+            if [[ -z "$APPROVER_ID" ]]; then
+              echo "No approver found for run ID: $RUN_ID"
+              exit 1
+            fi
+            echo "approver_id=${APPROVER_ID}@GitHub" >> $GITHUB_OUTPUT
+          else
+            # No reviewers required, use the GitHub actor's user id as the approver
+            ACTOR_ID=$(gh api users/${{ github.actor }} | jq -r '.id')
+            echo "approver_id=${ACTOR_ID}@GitHub" >> $GITHUB_OUTPUT
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Submit deployment job
+        id: submit-job
+        run: |
+          # Record the timestamp in ISO 8601 format
+          GH_TASK_START=$(date -u +"%Y-%m-%dT%H:%M:%S.%3NZ")
+          echo "gh_task_start=$GH_TASK_START" >> $GITHUB_OUTPUT
+
+          # Require DEPLOYMENT_APPROVER in guid@GitHub format
+          if [[ -n "${{ steps.get-deployment-approver.outputs.approver_id }}" ]]; then
+            DEPLOYMENT_APPROVER="${{ steps.get-deployment-approver.outputs.approver_id }}"
+          else
+            echo "Error: No deployment approver found. Failing deployment."
+            exit 1
+          fi
+
+          DEPLOY_URL="ghcr.io/${{ github.repository }}/deployment-config:${{ inputs.deploy_tag }}"
+          TRIGGER_UUID=$(uuidgen)
+          echo "trigger_uuid=$TRIGGER_UUID" >> $GITHUB_OUTPUT
+
+          SUBMIT_START_EPOCH=$(date +%s)
+          JENKINS_RESPONSE_FILE=$(mktemp)
+          set +e
+          HTTP_CODE=$(curl -sS \
+          --output "${JENKINS_RESPONSE_FILE}" \
+          --write-out "%{http_code}" \
+          --retry 2 \
+          --retry-delay 2 \
+          --retry-all-errors \
+          --connect-timeout 10 \
+          --max-time 30 \
+          --data-urlencode "token=${{ secrets.JENKINS_TOKEN }}" \
+          --data-urlencode "githubRunId=${TRIGGER_UUID}" \
+          --data-urlencode "githubToken=${{ secrets.GITHUB_TOKEN }}" \
+          --data-urlencode "brokerJwt=${{ secrets.BROKER_JWT }}" \
+          --data-urlencode "deployUrl=${DEPLOY_URL}" \
+          --data-urlencode "deployRoot=" \
+          --data-urlencode "artifactUrl=${DOWNLOAD_URL}" \
+          --data-urlencode "artifactSrc=repo" \
+          --data-urlencode "artifactSha256=${ARTIFACT_SHA256}" \
+          --data-urlencode "projectVersion=${PROJECT_VERSION}" \
+          --data-urlencode "envLong=${{ inputs.environment }}" \
+          --data-urlencode "triggerUrl=https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+          --data-urlencode "deploymentApprover=${DEPLOYMENT_APPROVER}" \
+          --data-urlencode "intentionId=${BUILD_GUID}" \
+          -H "Connection: close" \
+          ${{ env.URL }}/${{ env.JOB }})
+          CURL_EXIT_CODE=$?
+          set -e
+          SUBMIT_END_EPOCH=$(date +%s)
+
+          echo "submit_http_code=${HTTP_CODE}" >> $GITHUB_OUTPUT
+          echo "submit_curl_exit_code=${CURL_EXIT_CODE}" >> $GITHUB_OUTPUT
+          echo "submit_duration_seconds=$((SUBMIT_END_EPOCH - SUBMIT_START_EPOCH))" >> $GITHUB_OUTPUT
+
+          if [[ "${CURL_EXIT_CODE}" -ne 0 ]]; then
+            echo "::error::Failed to submit deployment job to Jenkins (curl exit code ${CURL_EXIT_CODE})."
+            if [[ -s "${JENKINS_RESPONSE_FILE}" ]]; then
+              echo "Jenkins response body (truncated):"
+              head -c 500 "${JENKINS_RESPONSE_FILE}"
+              echo
+            fi
+            rm -f "${JENKINS_RESPONSE_FILE}"
+            exit 1
+          fi
+
+          if [[ ! "${HTTP_CODE}" =~ ^(2|3)[0-9][0-9]$ ]]; then
+            echo "::error::Jenkins deployment submit returned non-success HTTP status ${HTTP_CODE}."
+            if [[ -s "${JENKINS_RESPONSE_FILE}" ]]; then
+              echo "Jenkins response body (truncated):"
+              head -c 500 "${JENKINS_RESPONSE_FILE}"
+              echo
+            fi
+            rm -f "${JENKINS_RESPONSE_FILE}"
+            exit 1
+          fi
+
+          rm -f "${JENKINS_RESPONSE_FILE}"
+        env:
+          PROJECT_VERSION: ${{ needs.deploy-pre-release-build.outputs.project_version || needs.deploy-release-build.outputs.project_version }}
+          BUILD_GUID: ${{ needs.deploy-pre-release-build.outputs.build_guid || needs.deploy-release-build.outputs.build_guid }}
+          BUILD_NUMBER: ${{ needs.deploy-pre-release-build.outputs.build_number || needs.deploy-release-build.outputs.build_number }}
+          ARTIFACT_SHA256: ${{ needs.deploy-pre-release-build.outputs.artifact_sha256 || needs.deploy-release-build.outputs.artifact_sha256 }}
+          DOWNLOAD_URL: ${{ needs.deploy-pre-release-build.outputs.download_url || needs.deploy-release-build.outputs.download_url }}
+      - name: Display deployment job URL
+        run: |
+          DEPLOYMENT_JOB_URL="${{ env.URL }}/job/${{ env.SERVICE_PROJECT }}/job/${{ env.SERVICE_NAME }}/"
+          echo "Deployment job URL: ${DEPLOYMENT_JOB_URL}"
+      - name: Wait for Jenkins deployment job to be triggered and completed
+        id: check-jenkins-job-status
+        run: ./.github/workflows/check-deploy-job-status.sh
+        env:
+          GH_TASK_START: ${{ steps.submit-job.outputs.gh_task_start }}
+          BROKER_URL: https://broker.io.nrs.gov.bc.ca
+          BROKER_JWT: ${{ secrets.BROKER_JWT }}
+          SERVICE_NAME: ${{ env.SERVICE_NAME }}
+          TRIGGER_UUID: ${{ steps.submit-job.outputs.trigger_uuid}}
+      - name: Generate deploy summary
+        if: always()
+        run: |
+          # Determine the status and appropriate message
+          if [[ "${{ steps.check-jenkins-job-status.outcome }}" == "failure" ]]; then
+            if [[ "${{ steps.check-jenkins-job-status.outputs.failure_reason }}" == "not_triggered_timeout" ]]; then
+              STATUS_MSG="⚠️ **Timeout**: Deployment job was not triggered within 5 minutes"
+              STATUS_DETAIL="> **Action Required**: Validate Broker connectivity and Jenkins trigger availability, then retry deployment."
+            elif [[ "${{ steps.check-jenkins-job-status.outputs.failure_reason }}" == "not_completed_timeout" ]]; then
+              STATUS_MSG="⚠️ **Timeout**: Job did not complete within 5 minutes"
+              STATUS_DETAIL="> **Action Required**: The deployment job is still running or delayed. Verify the Jenkins job status manually."
+            elif [[ -z "${{ steps.check-jenkins-job-status.outputs.event_url }}" ]]; then
+              STATUS_MSG="❌ **Failed**: Job was not successfully submitted to Jenkins"
+              STATUS_DETAIL="The deployment job could not be triggered. This may indicate a broker connectivity issue."
+            else
+              STATUS_MSG="❌ **Failed**: Deployment job failed"
+              STATUS_DETAIL="The deployment completed but reported a failure status. Check the Jenkins logs for details."
+            fi
+          elif [[ "${{ steps.check-jenkins-job-status.outputs.status }}" == "success" ]]; then
+            STATUS_MSG="✅ **Success**: Deployment completed successfully"
+            STATUS_DETAIL=""
+          else
+            STATUS_MSG="❌ **Failed**: Deployment did not succeed"
+            STATUS_DETAIL="Final status: \`${{ steps.check-jenkins-job-status.outputs.status }}\`"
+          fi
+
+          SUBMIT_HTTP="${{ steps.submit-job.outputs.submit_http_code || '' }}"
+          SUBMIT_CURL_EXIT="${{ steps.submit-job.outputs.submit_curl_exit_code || '' }}"
+          SUBMIT_DURATION="${{ steps.submit-job.outputs.submit_duration_seconds || '' }}"
+          if [[ -z "${SUBMIT_HTTP}" && -z "${SUBMIT_CURL_EXIT}" ]]; then
+            SUBMIT_SUMMARY="n/a"
+          elif [[ "${SUBMIT_CURL_EXIT}" == "28" ]]; then
+            SUBMIT_SUMMARY="timeout (curl exit 28)"
+          elif [[ "${SUBMIT_CURL_EXIT}" != "0" ]]; then
+            SUBMIT_SUMMARY="failed (curl exit ${SUBMIT_CURL_EXIT})"
+          elif [[ ! "${SUBMIT_HTTP}" =~ ^(2|3)[0-9][0-9]$ ]]; then
+            SUBMIT_SUMMARY="failed (HTTP ${SUBMIT_HTTP})"
+          else
+            if [[ "${SUBMIT_DURATION}" =~ ^[0-9]+$ ]]; then
+              SUBMIT_SUMMARY="ok (HTTP ${SUBMIT_HTTP}, ${SUBMIT_DURATION}s)"
+            else
+              SUBMIT_SUMMARY="ok (HTTP ${SUBMIT_HTTP})"
+            fi
+          fi
+
+          BROKER_FAILURE_REASON="${{ steps.check-jenkins-job-status.outputs.failure_reason || '' }}"
+          BROKER_STATUS="${{ steps.check-jenkins-job-status.outputs.status || '' }}"
+          BROKER_LAST_CURL_EXIT="${{ steps.check-jenkins-job-status.outputs.last_curl_exit || '' }}"
+          if [[ -n "${BROKER_FAILURE_REASON}" ]]; then
+            if [[ "${BROKER_LAST_CURL_EXIT}" == "28" ]]; then
+              BROKER_SUMMARY="timeout (curl exit 28)"
+            elif [[ "${BROKER_FAILURE_REASON}" == "broker_query_error_trigger" ]]; then
+              BROKER_SUMMARY="failed (trigger lookup request error)"
+            elif [[ "${BROKER_FAILURE_REASON}" == "broker_http_error_trigger" ]]; then
+              BROKER_SUMMARY="failed (trigger lookup HTTP error)"
+            elif [[ "${BROKER_FAILURE_REASON}" == "not_triggered_timeout" ]]; then
+              BROKER_SUMMARY="failed (trigger not found before timeout)"
+            elif [[ "${BROKER_FAILURE_REASON}" == "broker_query_error_completion" ]]; then
+              BROKER_SUMMARY="failed (completion polling request error)"
+            elif [[ "${BROKER_FAILURE_REASON}" == "broker_http_error_completion" ]]; then
+              BROKER_SUMMARY="failed (completion polling HTTP error)"
+            elif [[ "${BROKER_FAILURE_REASON}" == "not_completed_timeout" ]]; then
+              BROKER_SUMMARY="failed (deployment did not complete before timeout)"
+            elif [[ "${BROKER_FAILURE_REASON}" == "deployment_outcome_not_success" ]]; then
+              BROKER_SUMMARY="failed (deployment outcome was not success)"
+            else
+              BROKER_SUMMARY="failed"
+            fi
+          elif [[ "${BROKER_STATUS}" == "success" ]]; then
+            BROKER_SUMMARY="ok"
+          elif [[ -n "${BROKER_STATUS}" ]]; then
+            BROKER_SUMMARY="${BROKER_STATUS}"
+          else
+            BROKER_SUMMARY="n/a"
+          fi
+
+          if [[ "${SUBMIT_CURL_EXIT}" == "28" ]]; then
+            TIMEOUT_SIGNAL="yes (Jenkins submit)"
+            STATUS_MSG="⚠️ **Timeout**: Jenkins submit request timed out"
+            STATUS_DETAIL="> **Action Required**: Retry deployment. If this persists, check Jenkins/network availability."
+          elif [[ "${BROKER_LAST_CURL_EXIT}" == "28" ]]; then
+            TIMEOUT_SIGNAL="yes (Broker polling)"
+          else
+            TIMEOUT_SIGNAL="no"
+          fi
+
+          TRIGGER_WAIT="${{ steps.check-jenkins-job-status.outputs.trigger_wait_seconds || '' }}"
+          COMPLETION_WAIT="${{ steps.check-jenkins-job-status.outputs.completion_wait_seconds || '' }}"
+          if [[ "${TRIGGER_WAIT}" =~ ^[0-9]+$ && "${COMPLETION_WAIT}" =~ ^[0-9]+$ ]]; then
+            TOTAL_BROKER_WAIT="$((TRIGGER_WAIT + COMPLETION_WAIT))s"
+          else
+            TOTAL_BROKER_WAIT="n/a"
+          fi
+
+          cat >> $GITHUB_STEP_SUMMARY << EOF
+          # ${ENVIRONMENT^} Deployment Summary
+
+          | | |
+          | - | - |
+          | **Ref** | \`${DEPLOY_REF}\` |
+          | **Commit** | [${COMMIT_HASH:0:7}](https://github.com/${{ github.repository }}/tree/${COMMIT_HASH}) |
+          | **Version** | ${PROJECT_VERSION} |
+          | **Artifact SHA256** | ${ARTIFACT_SHA256} |
+          | **Deployment Config Tag** | ${DEPLOY_CONFIG_TAG} |
+          | **Jenkins Submit** | ${SUBMIT_SUMMARY} |
+          | **Broker Polling** | ${BROKER_SUMMARY} |
+          | **Broker Wait** | ${TOTAL_BROKER_WAIT} |
+          | **Timeout Detected** | ${TIMEOUT_SIGNAL} |
+          $(if [[ -n "${{ steps.check-jenkins-job-status.outputs.event_url }}" ]]; then
+            echo "| **Job Run** | [View Details](${{ steps.check-jenkins-job-status.outputs.event_url }}) |"
+          else
+            echo "| **Job Run** | Not available |"
+          fi)
+
+          ## Status
+
+          ${STATUS_MSG}
+
+          ${STATUS_DETAIL}
+
+          EOF
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          DEPLOY_REF: ${{ needs.deploy-pre-release-build.outputs.deploy_ref || needs.deploy-pre-release-build.outputs.checkout_ref || github.ref }}
+          COMMIT_HASH: ${{ needs.deploy-pre-release-build.outputs.checkout_ref || needs.deploy-release-build.outputs.checkout_ref || needs.deploy-pre-release-build.outputs.build_version || needs.deploy-release-build.outputs.build_version }}
+          PROJECT_VERSION: ${{ needs.deploy-pre-release-build.outputs.project_version || needs.deploy-release-build.outputs.project_version }}
+          ARTIFACT_SHA256: ${{ needs.deploy-pre-release-build.outputs.artifact_sha256 || needs.deploy-release-build.outputs.artifact_sha256 }}
+          DEPLOY_CONFIG_TAG: ${{ inputs.deploy_tag }}
