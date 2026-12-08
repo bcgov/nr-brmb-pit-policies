@@ -15,8 +15,8 @@ spec:
     reactorPattern: false
     mavenMonorepoHandoff: true
     configuredBuildsOnly: true
-    mavenPublishManualSnapshots: false
-    mavenPublishPrSnapshots: false
+    mavenPublishManualSnapshots: true
+    mavenPublishPrSnapshots: true
     ociArtifacts: ""
     publishArtifactSuffix: .
     publishBaseDirectory: dist
