@@ -16,13 +16,13 @@ if [[ "${1:-}" == "--skip-vault" ]]; then
 fi
 
 # Service-specific environment variables
-export PROJECT_NAME="BRMB"
+export PROJECT_NAME="brmb"
 export SERVICE_NAME="pit-policies-api"
 export PACKAGE_REPO="https://maven.pkg.github.com/bcgov/nr-brmb-pit-policies"
 
 SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
 # Maven build configuration
-export POM_ROOT="./"
+export POM_ROOT="cirras-policies-api-rest-endpoints/"
 export MAVEN_ARGS="--file $POM_ROOT"
 export PUBLISH_DIR="dist"
 # Base version precedence: VERSION env var > pom.xml > VERSION file > fallback.

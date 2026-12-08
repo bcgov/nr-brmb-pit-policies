@@ -15,9 +15,25 @@ spec:
   type: service
   lifecycle: production
   owner: BRMB
+  dependsOn:
+    - component:cirras-policies-api-rest-client
+
 ---
 apiVersion: backstage.io/v1alpha1
 kind: System
 metadata:
   name: brmb
   title: BRMB
+
+---
+apiVersion: backstage.io/v1alpha1
+kind: Location
+metadata:
+  name: pit-policies-monorepo
+spec:
+  targets:
+    - ./catalog-parent/catalog-info.yaml
+    - ./cirras-policies-model/catalog-info.yaml
+    - ./cirras-policies-api-rest-common/catalog-info.yaml
+    - ./cirras-policies-api-rest-client/catalog-info.yaml
+  type: path

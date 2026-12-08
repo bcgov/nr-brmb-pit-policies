@@ -11,7 +11,10 @@ spec:
     clientId: ""
     javaVersion: "21"
     javaPattern: Tomcat
-    pomRoot: ./
+    pomRoot: cirras-policies-api-rest-endpoints/
+    mavenMonorepoHandoff: true
+    mavenPublishManualSnapshots: false
+    mavenPublishPrSnapshots: false
     ociArtifacts: ""
     publishArtifactSuffix: .
     publishBaseDirectory: dist
@@ -20,7 +23,9 @@ spec:
     artifactRepositoryPath: https://maven.pkg.github.com/bcgov/nr-brmb-pit-policies
     toolsBuildSecrets: ARTIFACTORY_USERNAME,ARTIFACTORY_PASSWORD
     toolsLocalBuildSecrets: ARTIFACTORY_USERNAME,ARTIFACTORY_PASSWORD
-    mavenBuildCommand: --batch-mode -Dmaven.test.skip=true clean package
+    mavenBuildCommand: --batch-mode --file pom.xml --projects
+      cirras-policies-persistence,cirras-policies-service-api,cirras-policies-api-rest-endpoints
+      -Dmaven.test.skip=true clean package
     postDeployTestsPath: ""
     deployType: tomcat
     artifactSrc: repo
