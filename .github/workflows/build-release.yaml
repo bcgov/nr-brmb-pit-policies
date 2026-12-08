@@ -26,8 +26,8 @@ jobs:
     with:
       maven_handoff: true
       maven_dependencies: '["cirras-policies-api-rest-client"]'
-      maven_manual_snapshots: false
-      maven_pr_snapshots: false
+      maven_manual_snapshots: true
+      maven_pr_snapshots: true
     secrets: inherit
   cirras-policies-api-rest-client:
     uses: ./.github/workflows/build-release-cirras-policies-api-rest-client.yaml
@@ -35,6 +35,6 @@ jobs:
       maven_handoff: true
       maven_dependencies: '[]'
       maven_reactor_catalog_poms: '["cirras-policies-api-rest-common/pom.xml","cirras-policies-model/pom.xml","pom.xml"]'
-      maven_manual_snapshots: false
-      maven_pr_snapshots: false
+      maven_manual_snapshots: true
+      maven_pr_snapshots: true
     secrets: inherit
