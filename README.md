@@ -29,8 +29,9 @@ publishes an untracked OCI artifact that cannot be deployed through Broker.
 
 ### Maven libraries for consumers
 
-The application remains an OCI artifact. The library catalogs identify the
-following public reactor members, grouped under `pit-policies-libraries`:
+The application remains an OCI artifact. The client library is the entrypoint
+for one Maven reactor job; Maven's `--also-make` selects its upstream projects.
+Currently this selects the following public artifacts:
 
 | Group ID | Artifact ID | Packaging |
 | --- | --- | --- |
@@ -39,11 +40,13 @@ following public reactor members, grouped under `pit-policies-libraries`:
 | `ca.bc.gov.mal.cirras.policies` | `cirras-policies-api-rest-common` | JAR |
 | `ca.bc.gov.mal.cirras.policies` | `cirras-policies-model` | JAR |
 
-Each library catalog sets `composer.io.nrs.gov.bc.ca/maven-publish` to `"true"`.
-A future reactor member may instead be marked `"false"` to build and transfer it
-without publishing it. The parent POM remains publishable by default.
-Ensure published libraries' required parents and dependencies are available to
-external consumers.
+The parent, model and common catalogs remain discoverable without separate
+build jobs. Their `dependsOn` relationships let Composer associate them with
+the client job; the workflow verifies that Maven actually selects them before
+publishing. All projects selected by `--also-make` are published on a release,
+so review changes to the Maven dependency graph before adding dependencies.
+Ensure published libraries' required parents and dependencies are available
+to external consumers.
 
 Maven publishing is enabled for **pushes of `v*` tags**. A push of `v1.15.0`,
 for example, publishes all four with version `1.15.0`. Manual and PR snapshot
@@ -62,7 +65,7 @@ Regenerate with a composer version that supports catalog-driven Maven reactor
 handoff:
 
 ```bash
-./nr-repository-composer.sh catalog-parent gh-maven-build --headless --force
+./nr-repository-composer.sh cirras-policies-api-rest-client gh-maven-build --headless --force
 ./nr-repository-composer.sh . gh-maven-build --headless --force
 ./nr-repository-composer.sh . gh-common-mono-build --headless --force
 ```
@@ -184,10 +187,10 @@ This repository uses the Polaris Pipeline to build and deploy.
 
 Components in this repository:
 - [pit-policies-api](.) - service (Maven build)
-- [pit-policies-libraries](catalog-parent) - library (Maven build)
+- [pit-policies-libraries](catalog-parent) - library
 - [cirras-policies-model](cirras-policies-model) - library
 - [cirras-policies-api-rest-common](cirras-policies-api-rest-common) - library
-- [cirras-policies-api-rest-client](cirras-policies-api-rest-client) - library
+- [cirras-policies-api-rest-client](cirras-policies-api-rest-client) - library (Maven build)
 
 ### Management on Packages
 The Polaris Pipeline also generates jobs to manage unnecessary packages during developments period:
@@ -229,8 +232,8 @@ source env.sh [mode] [path] [--skip-vault]
 ```bash
 # Load build environment for pit-policies-api
 source env.sh build .
-# Load build environment for pit-policies-libraries
-source env.sh build ./catalog-parent
+# Load build environment for cirras-policies-api-rest-client
+source env.sh build ./cirras-policies-api-rest-client
 ```
 
 #### Setting the Artifact Version

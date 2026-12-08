@@ -11,7 +11,7 @@
       "provision": [],
       "service": {
         "project": "brmb",
-        "name": "pit-policies-libraries",
+        "name": "cirras-policies-api-rest-client",
         "environment": "tools"
       },
       "package": {
@@ -20,7 +20,7 @@
         "version": "",
         "buildVersion": "",
         "buildNumber": 0,
-        "name": "pit-policies-libraries",
+        "name": "cirras-policies-api-rest-client",
         "type": "jar",
         "license": "Apache-2.0"
       }

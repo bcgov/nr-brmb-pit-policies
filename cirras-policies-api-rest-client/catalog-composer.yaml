@@ -1,0 +1,21 @@
+apiVersion: composer.io.nrs.gov.bc.ca/v1
+kind: NRComposer
+spec:
+  generators:
+    - gh-maven-build
+  answers:
+    clientId: ""
+    javaVersion: "21"
+    javaPattern: unknown
+    pomRoot: ./
+    reactorPattern: true
+    reactorPom: ../pom.xml
+    reactorDependencies: also-make
+    ociArtifacts: ""
+    unitTestsPath: ""
+    artifactRepositoryType: GitHubPackages
+    artifactRepositoryPath: https://maven.pkg.github.com/bcgov/nr-brmb-pit-policies
+    toolsBuildSecrets: ARTIFACTORY_USERNAME,ARTIFACTORY_PASSWORD
+    toolsLocalBuildSecrets: ARTIFACTORY_USERNAME,ARTIFACTORY_PASSWORD
+    mavenBuildCommand: --batch-mode -Dmaven.test.skip=true clean deploy
+    customRunner: "group: Larger Runners - OpenShift Static-IP"

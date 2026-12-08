@@ -12,7 +12,9 @@ spec:
     javaVersion: "21"
     javaPattern: Tomcat
     pomRoot: cirras-policies-api-rest-endpoints/
+    reactorPattern: false
     mavenMonorepoHandoff: true
+    configuredBuildsOnly: true
     mavenPublishManualSnapshots: false
     mavenPublishPrSnapshots: false
     ociArtifacts: ""

@@ -3,12 +3,12 @@ kind: Component
 metadata:
   name: cirras-policies-api-rest-client
   annotations:
-    composer.io.nrs.gov.bc.ca/maven-publish: "true"
+    license: Apache-2.0
+    github.com/project-slug: bcgov/nr-brmb-pit-policies
 spec:
   system: brmb
   type: library
   lifecycle: production
   owner: BRMB
-  subcomponentOf: component:pit-policies-libraries
   dependsOn:
     - component:cirras-policies-api-rest-common
