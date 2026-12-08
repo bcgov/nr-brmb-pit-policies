@@ -24,7 +24,7 @@ resolve private Maven dependencies.
 
 The deployment-config workflow runs on `ubuntu-latest`, configured through
 `deploymentConfigRunner`. If Broker validation fails or its token is missing, it
-publishes an untracked OCI artifact that cannot be deployed through Broker.
+skips deployment-config publication.
 `deploymentProjectName` preserves the `BRMB` Broker and Jenkins project name.
 
 ### Maven libraries for consumers
