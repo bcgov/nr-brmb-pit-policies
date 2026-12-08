@@ -30,6 +30,8 @@ spec:
     deployType: tomcat
     artifactSrc: repo
     deploymentConfigPaths: playbooks
+    deploymentProjectName: BRMB
+    deploymentConfigRunner: ubuntu-latest
     tomcatContext: ext#cirras-policies-api
     useAltAppDirName: false
     addWebadeConfig: false

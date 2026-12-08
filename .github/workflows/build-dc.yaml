@@ -105,12 +105,14 @@ jobs:
         id: annotations
         env:
           BROKER_ENABLED: ${{ steps.broker.outputs.enabled }}
+          SERVICES: "pit-policies-api"
         run: |
           if [[ "$BROKER_ENABLED" == "true" ]]; then
             annotations="$(jq -cn \
               --arg id "$INTENTION_ID" \
               --arg url "${BROKER_URL}/v1/intention/${INTENTION_ID}" \
-              '{"ca.gov.nrs.io.broker.intention.id": $id, "ca.gov.nrs.io.broker.intention.url": $url, "ca.gov.nrs.io.broker.intention.action.services": "pit-policies-api"}')"
+              --arg services "$SERVICES" \
+              '{"ca.gov.nrs.io.broker.intention.id": $id, "ca.gov.nrs.io.broker.intention.url": $url, "ca.gov.nrs.io.broker.intention.action.services": $services}')"
           else
             annotations='{}'
           fi
@@ -171,13 +173,13 @@ jobs:
           # Build Deployment Config Summary
           | | |
           | - | - |
-          | **Deployment Config Tag** | \`${{ env.PROJECT_TAG }}\` |
-          | **Package** | [deployment-config](${{ env.PACKAGE_URL }}) |
-          | **Deploy Type** | \`${{ env.DEPLOY_TYPE }}\` |
-          | **Deployment Config Path** | \`${{ env.DEPLOY_CONFIG_PATH }}\` |
+          | **Deployment Config Tag** | \`${PROJECT_TAG}\` |
+          | **Package** | [deployment-config](${PACKAGE_URL}) |
+          | **Deploy Type** | \`${DEPLOY_TYPE}\` |
+          | **Deployment Config Path** | \`${DEPLOY_CONFIG_PATH}\` |
           | **Artifact SHA256** | \`${ARTIFACT_SHA256}\` |
           | **Artifact Size** | \`${ARTIFACT_SIZE}\` |
-          | **Broker tracking** | \`${{ env.BROKER_ENABLED }}\` |
+          | **Broker tracking** | \`${BROKER_ENABLED}\` |
           EOF
         env:
           PROJECT_TAG: ${{ steps.set-version.outputs.tag }}

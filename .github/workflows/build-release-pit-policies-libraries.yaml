@@ -12,6 +12,12 @@ on:
       maven_reactor_poms:
         type: string
         default: '[]'
+      maven_reactor_build_only_poms:
+        type: string
+        default: '[]'
+      maven_publish_reactor_owner:
+        type: boolean
+        default: true
       maven_manual_snapshots:
         type: boolean
         default: false
@@ -255,6 +261,7 @@ jobs:
           if [[ "$MAVEN_HANDOFF" == "true" ]]; then
             maven_args=(--batch-mode -Dmaven.test.skip=true clean deploy)
             deploy_goals=0
+            deploy_index=-1
             for i in "${!maven_args[@]}"; do
               case "${maven_args[$i]}" in
                 --file|-f|-f?*|--file=*|--projects|-pl|-pl?*|--projects=*|--also-make|--also-make-dependents|-am|-amd|--resume-from|-rf|-rf?*|--resume-from=*)
@@ -268,24 +275,50 @@ jobs:
               esac
               if [[ "${maven_args[$i]}" == "deploy" ]]; then
                 deploy_goals=$((deploy_goals + 1))
-                if [[ "$PUBLISH_MAVEN" != "true" ]]; then
-                  maven_args[$i]=install
-                fi
+                deploy_index=$i
               fi
             done
             if [[ "$deploy_goals" != "1" ]]; then
               echo "::error::Maven handoff requires exactly one deploy lifecycle goal in mavenBuildCommand."
               exit 1
             fi
-            jq -e 'type == "array" and all(.[]; type == "string" and length > 0)' <<< "$MAVEN_REACTOR_POMS" > /dev/null
+            if ! jq -e 'type == "array" and all(.[]; type == "string" and length > 0) and length == (unique | length)' <<< "$MAVEN_REACTOR_POMS" > /dev/null; then
+              echo "::error::Invalid or duplicate Maven reactor POMs."
+              exit 1
+            fi
+            if ! jq -e 'type == "array" and all(.[]; type == "string" and length > 0) and length == (unique | length)' <<< "$MAVEN_REACTOR_BUILD_ONLY_POMS" > /dev/null; then
+              echo "::error::Invalid or duplicate build-only Maven reactor POMs."
+              exit 1
+            fi
+            if [[ "$MAVEN_PUBLISH_REACTOR_OWNER" != "true" && "$MAVEN_PUBLISH_REACTOR_OWNER" != "false" ]]; then
+              echo "::error::Invalid reactor owner publication setting."
+              exit 1
+            fi
             maven_args+=(--file "$COMPONENT_POM" "-Dmaven.repo.local=$RUNNER_TEMP/maven-repository")
+            mixed_reactor=false
+            publish_projects=()
             if [[ "$(jq 'length' <<< "$MAVEN_REACTOR_POMS")" == "0" ]]; then
+              if [[ "$(jq 'length' <<< "$MAVEN_REACTOR_BUILD_ONLY_POMS")" != "0" || "$MAVEN_PUBLISH_REACTOR_OWNER" != "true" ]]; then
+                echo "::error::Selective publication requires a cataloged Maven reactor group."
+                exit 1
+              fi
               maven_args+=(--non-recursive)
             else
               reactor_poms=("$COMPONENT_POM")
               while IFS= read -r pom; do reactor_poms+=("$pom"); done < <(jq -r '.[]' <<< "$MAVEN_REACTOR_POMS")
+              if [[ "$(jq --arg pom "$COMPONENT_POM" '[.[] | select(. == $pom)] | length' <<< "$MAVEN_REACTOR_POMS")" != "0" ]]; then
+                echo "::error::The reactor owner cannot also be a reactor member."
+                exit 1
+              fi
+              while IFS= read -r build_only_pom; do
+                if [[ "$(jq --arg pom "$build_only_pom" '[.[] | select(. == $pom)] | length' <<< "$MAVEN_REACTOR_POMS")" != "1" ]]; then
+                  echo "::error::Build-only POM is not a unique reactor member: $build_only_pom"
+                  exit 1
+                fi
+              done < <(jq -r '.[]' <<< "$MAVEN_REACTOR_BUILD_ONLY_POMS")
               reactor_projects=()
-              for pom in "${reactor_poms[@]}"; do
+              for i in "${!reactor_poms[@]}"; do
+                pom="${reactor_poms[$i]}"
                 group_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$pom" --non-recursive help:evaluate -Dexpression=project.groupId -q -DforceStdout)"
                 artifact_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$pom" --non-recursive help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
                 if [[ ! "$group_id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ || ! "$artifact_id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
@@ -293,14 +326,30 @@ jobs:
                   exit 1
                 fi
                 reactor_projects+=("$group_id:$artifact_id")
+                if [[ "$i" == "0" && "$MAVEN_PUBLISH_REACTOR_OWNER" == "false" ]] ||
+                   [[ "$i" != "0" && "$(jq --arg pom "$pom" '[.[] | select(. == $pom)] | length' <<< "$MAVEN_REACTOR_BUILD_ONLY_POMS")" != "0" ]]; then
+                  mixed_reactor=true
+                else
+                  publish_projects+=("$group_id:$artifact_id")
+                fi
               done
               projects="$(IFS=,; echo "${reactor_projects[*]}")"
               maven_args+=(--projects "$projects")
+              projects_index=$((${#maven_args[@]} - 1))
             fi
-            if [[ "$PUBLISH_MAVEN" == "true" ]]; then
+            if [[ "$PUBLISH_MAVEN" != "true" || "$mixed_reactor" == "true" ]]; then
+              maven_args[$deploy_index]=install
+            fi
+            if [[ "$PUBLISH_MAVEN" == "true" && "$mixed_reactor" != "true" ]]; then
               maven_args+=("-DaltDeploymentRepository=github::https://maven.pkg.github.com/$GITHUB_REPOSITORY" "-DdeployAtEnd=true")
             fi
             ./mvnw "${maven_args[@]}" -Dpublish.dir="$PACKAGE_DIR"
+            if [[ "$PUBLISH_MAVEN" == "true" && "$mixed_reactor" == "true" && "${#publish_projects[@]}" -gt 0 ]]; then
+              maven_args[$deploy_index]=deploy
+              maven_args[$projects_index]="$(IFS=,; echo "${publish_projects[*]}")"
+              maven_args+=("-DaltDeploymentRepository=github::https://maven.pkg.github.com/$GITHUB_REPOSITORY" "-DdeployAtEnd=true")
+              ./mvnw "${maven_args[@]}" -Dpublish.dir="$PACKAGE_DIR"
+            fi
           else
           ./mvnw --batch-mode -Dmaven.test.skip=true clean deploy -Dpublish.dir="$PACKAGE_DIR"
           fi
@@ -311,6 +360,8 @@ jobs:
           MAVEN_HANDOFF: ${{ inputs.maven_handoff }}
           COMPONENT_POM: "pom.xml"
           MAVEN_REACTOR_POMS: ${{ inputs.maven_reactor_poms }}
+          MAVEN_REACTOR_BUILD_ONLY_POMS: ${{ inputs.maven_reactor_build_only_poms }}
+          MAVEN_PUBLISH_REACTOR_OWNER: ${{ inputs.maven_publish_reactor_owner }}
           PUBLISH_MAVEN: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (inputs.maven_manual_snapshots && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) || (inputs.maven_pr_snapshots && github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository) }}
           ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
           ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
