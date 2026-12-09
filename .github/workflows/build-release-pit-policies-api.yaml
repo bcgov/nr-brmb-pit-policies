@@ -9,9 +9,6 @@ on:
       maven_dependencies:
         type: string
         default: '[]'
-      maven_reactor_poms:
-        type: string
-        default: '[]'
       maven_manual_snapshots:
         type: boolean
         default: false
@@ -127,13 +124,17 @@ jobs:
         id: set-build-output-parameters
         run: |
           source ./env.sh build ./ --skip-vault
-          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+          if [[ "${MAVEN_HANDOFF:-false}" == "true" || "false" == "true" ]]; then
             unset MAVEN_ARGS
           fi
           echo "project_version=${VERSION}" >> $GITHUB_OUTPUT
-          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
-            artifact_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$COMPONENT_POM" --non-recursive help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
-            package_type="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$COMPONENT_POM" --non-recursive help:evaluate -Dexpression=project.packaging -q -DforceStdout)"
+          if [[ "${MAVEN_HANDOFF:-false}" == "true" || "false" == "true" ]]; then
+            maven_repo_args=()
+            if [[ "${MAVEN_HANDOFF:-false}" == "true" ]]; then
+              maven_repo_args+=("-Dmaven.repo.local=$RUNNER_TEMP/maven-repository")
+            fi
+            artifact_id="$(./mvnw "${maven_repo_args[@]}" --file "$COMPONENT_POM" --non-recursive help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
+            package_type="$(./mvnw "${maven_repo_args[@]}" --file "$COMPONENT_POM" --non-recursive help:evaluate -Dexpression=project.packaging -q -DforceStdout)"
             echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
             echo "package_type=$package_type" >> "$GITHUB_OUTPUT"
           else
@@ -189,15 +190,18 @@ jobs:
         run: |
           source ./env.sh build ./ --skip-vault
           maven_repo_args=()
-          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+          if [[ "${MAVEN_HANDOFF:-false}" == "true" || "false" == "true" ]]; then
             unset MAVEN_ARGS
+          fi
+          if [[ "${MAVEN_HANDOFF:-false}" == "true" ]]; then
             maven_repo_args+=("-Dmaven.repo.local=$RUNNER_TEMP/maven-repository")
           fi
           PACKAGE_DIR="${PUBLISH_DIR:-dist}"
           PACKAGE_DIR="${PACKAGE_DIR%% *}"
           ./mvnw --batch-mode --file pom.xml --projects cirras-policies-persistence,cirras-policies-service-api,cirras-policies-api-rest-endpoints -Dmaven.test.skip=true clean package -Dpublish.dir="$PACKAGE_DIR" "${maven_repo_args[@]}"
           ARTIFACT_ROOT="cirras-policies-api-rest-endpoints/"
-          ARTIFACT_FILE="$ARTIFACT_ROOT""target/${ARTIFACT_ID}-${PROJECT_VERSION}.${PACKAGE_TYPE}"
+          ARTIFACT_ROOT="${ARTIFACT_ROOT:-.}"
+          ARTIFACT_FILE="${ARTIFACT_ROOT%/}/target/${ARTIFACT_ID}-${PROJECT_VERSION}.${PACKAGE_TYPE}"
           if [ ! -f "$ARTIFACT_FILE" ]; then
             echo "::error ::Expected Maven output not found: $ARTIFACT_FILE"
             exit 1
@@ -247,14 +251,15 @@ jobs:
         working-directory: ./
         run: |
           source ./env.sh build ./ --skip-vault
-          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+          if [[ "${MAVEN_HANDOFF:-false}" == "true" || "false" == "true" ]]; then
             unset MAVEN_ARGS
           fi
           PACKAGE_DIR="${PUBLISH_DIR:-dist}"
           PACKAGE_DIR="${PACKAGE_DIR%% *}"
-          if [[ "$MAVEN_HANDOFF" == "true" ]]; then
+          if [[ "${MAVEN_HANDOFF:-false}" == "true" || "false" == "true" ]]; then
             maven_args=(--batch-mode --file pom.xml --projects cirras-policies-persistence,cirras-policies-service-api,cirras-policies-api-rest-endpoints -Dmaven.test.skip=true clean package)
             deploy_goals=0
+            deploy_index=-1
             for i in "${!maven_args[@]}"; do
               case "${maven_args[$i]}" in
                 --file|-f|-f?*|--file=*|--projects|-pl|-pl?*|--projects=*|--also-make|--also-make-dependents|-am|-amd|--resume-from|-rf|-rf?*|--resume-from=*)
@@ -268,36 +273,27 @@ jobs:
               esac
               if [[ "${maven_args[$i]}" == "deploy" ]]; then
                 deploy_goals=$((deploy_goals + 1))
-                if [[ "$PUBLISH_MAVEN" != "true" ]]; then
-                  maven_args[$i]=install
-                fi
+                deploy_index=$i
               fi
             done
             if [[ "$deploy_goals" != "1" ]]; then
               echo "::error::Maven handoff requires exactly one deploy lifecycle goal in mavenBuildCommand."
               exit 1
             fi
-            jq -e 'type == "array" and all(.[]; type == "string" and length > 0)' <<< "$MAVEN_REACTOR_POMS" > /dev/null
-            maven_args+=(--file "$COMPONENT_POM" "-Dmaven.repo.local=$RUNNER_TEMP/maven-repository")
-            if [[ "$(jq 'length' <<< "$MAVEN_REACTOR_POMS")" == "0" ]]; then
-              maven_args+=(--non-recursive)
-            else
-              reactor_poms=("$COMPONENT_POM")
-              while IFS= read -r pom; do reactor_poms+=("$pom"); done < <(jq -r '.[]' <<< "$MAVEN_REACTOR_POMS")
-              reactor_projects=()
-              for pom in "${reactor_poms[@]}"; do
-                group_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$pom" --non-recursive help:evaluate -Dexpression=project.groupId -q -DforceStdout)"
-                artifact_id="$(./mvnw -Dmaven.repo.local="$RUNNER_TEMP/maven-repository" --file "$pom" --non-recursive help:evaluate -Dexpression=project.artifactId -q -DforceStdout)"
-                if [[ ! "$group_id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ || ! "$artifact_id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
-                  echo "::error::Invalid reactor project coordinates: $group_id:$artifact_id"
-                  exit 1
-                fi
-                reactor_projects+=("$group_id:$artifact_id")
-              done
-              projects="$(IFS=,; echo "${reactor_projects[*]}")"
-              maven_args+=(--projects "$projects")
+            maven_repo_args=()
+            if [[ "${MAVEN_HANDOFF:-false}" == "true" ]]; then
+              maven_repo_args+=("-Dmaven.repo.local=$RUNNER_TEMP/maven-repository")
             fi
-            if [[ "$PUBLISH_MAVEN" == "true" ]]; then
+            publish_maven=true
+            if [[ "${MAVEN_HANDOFF:-false}" == "true" && "$PUBLISH_MAVEN" != "true" ]]; then
+              publish_maven=false
+            fi
+            maven_args+=(--file "$COMPONENT_POM" --non-recursive)
+            maven_args+=("${maven_repo_args[@]}")
+            if [[ "$publish_maven" != "true" ]]; then
+              maven_args[$deploy_index]=install
+            fi
+            if [[ "${MAVEN_HANDOFF:-false}" == "true" && "$publish_maven" == "true" ]]; then
               maven_args+=("-DaltDeploymentRepository=github::https://maven.pkg.github.com/$GITHUB_REPOSITORY" "-DdeployAtEnd=true")
             fi
             ./mvnw "${maven_args[@]}" -Dpublish.dir="$PACKAGE_DIR"
@@ -310,7 +306,6 @@ jobs:
           GITHUB_USERNAME: ${{ inputs.maven_handoff && github.actor || '' }}
           MAVEN_HANDOFF: ${{ inputs.maven_handoff }}
           COMPONENT_POM: "cirras-policies-api-rest-endpoints/pom.xml"
-          MAVEN_REACTOR_POMS: ${{ inputs.maven_reactor_poms }}
           PUBLISH_MAVEN: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (inputs.maven_manual_snapshots && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) || (inputs.maven_pr_snapshots && github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository) }}
           ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
           ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}

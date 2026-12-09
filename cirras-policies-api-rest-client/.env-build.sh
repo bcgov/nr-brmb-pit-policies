@@ -17,14 +17,14 @@ fi
 
 # Service-specific environment variables
 export PROJECT_NAME="brmb"
-export SERVICE_NAME="pit-policies-libraries"
+export SERVICE_NAME="cirras-policies-api-rest-client"
 export PACKAGE_REPO="https://maven.pkg.github.com/bcgov/nr-brmb-pit-policies"
 
 SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
 # Maven build configuration
-export POM_ROOT="./"
+export POM_ROOT="cirras-policies-api-rest-client/"
 export MAVEN_ARGS="--file $POM_ROOT"
-export PUBLISH_DIR="catalog-parent"
+export PUBLISH_DIR="cirras-policies-api-rest-client"
 # Base version precedence: VERSION env var > pom.xml > VERSION file > fallback.
 if [[ -z "${VERSION:-}" ]]; then
   if command -v mvn >/dev/null 2>&1 && [[ -f "${POM_ROOT}/pom.xml" ]]; then

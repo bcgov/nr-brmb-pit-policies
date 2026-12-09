@@ -22,15 +22,16 @@ Broker client ID and valid token before building for deployment. Builds also
 require the `ARTIFACTORY_USERNAME` and `ARTIFACTORY_PASSWORD` GitHub secrets to
 resolve private Maven dependencies.
 
-The deployment-config workflow runs on `ubuntu-latest`. If Broker validation
-fails or its token is missing, it publishes an untracked OCI artifact that
-cannot be deployed through Broker. Composer regeneration overwrites this
-workflow, so retain its runner and Broker fallback changes.
+The deployment-config workflow runs on `ubuntu-latest`, configured through
+`deploymentConfigRunner`. If Broker validation fails or its token is missing, it
+skips deployment-config publication.
+`deploymentProjectName` preserves the `BRMB` Broker and Jenkins project name.
 
 ### Maven libraries for consumers
 
-The application remains an OCI artifact. The library catalogs identify the
-following public reactor members, grouped under `pit-policies-libraries`:
+The application remains an OCI artifact. The client library is the entrypoint
+for one Maven reactor job; Maven's `--also-make` selects its upstream projects.
+Currently this selects the following public artifacts:
 
 | Group ID | Artifact ID | Packaging |
 | --- | --- | --- |
@@ -38,6 +39,14 @@ following public reactor members, grouped under `pit-policies-libraries`:
 | `ca.bc.gov.mal.cirras.policies` | `cirras-policies-api-rest-client` | JAR |
 | `ca.bc.gov.mal.cirras.policies` | `cirras-policies-api-rest-common` | JAR |
 | `ca.bc.gov.mal.cirras.policies` | `cirras-policies-model` | JAR |
+
+The parent, model and common catalogs remain discoverable without separate
+build jobs. Their `dependsOn` relationships let Composer associate them with
+the client job; the workflow verifies that Maven actually selects them before
+publishing. All projects selected by `--also-make` are published on a release,
+so review changes to the Maven dependency graph before adding dependencies.
+Ensure published libraries' required parents and dependencies are available
+to external consumers.
 
 Maven publishing is enabled for **pushes of `v*` tags**. A push of `v1.15.0`,
 for example, publishes all four with version `1.15.0`. Manual and PR snapshot
@@ -56,7 +65,7 @@ Regenerate with a composer version that supports catalog-driven Maven reactor
 handoff:
 
 ```bash
-./nr-repository-composer.sh catalog-parent gh-maven-build --headless --force
+./nr-repository-composer.sh cirras-policies-api-rest-client gh-maven-build --headless --force
 ./nr-repository-composer.sh . gh-maven-build --headless --force
 ./nr-repository-composer.sh . gh-common-mono-build --headless --force
 ```
@@ -65,8 +74,7 @@ Keep the application type as `service`, the root `${revision}` /
 `version-from-env` setup, and inherited Flatten Maven Plugin configuration. They ensure all selected
 modules use one version and their published POMs resolve outside this reactor.
 The endpoints WAR, persistence, and service-api modules are not Maven-published.
-The deploy generator is not needed to change Maven publishing; if it is run,
-retain the deployment-config workflow overrides noted above.
+The deploy generator is not needed to change Maven publishing.
 
 #### Consumer POM
 
@@ -177,6 +185,12 @@ unverified. No packages were uploaded to GitHub during local validation.
 
 This repository uses the Polaris Pipeline to build and deploy.
 
+Components in this repository:
+- [pit-policies-api](.) - service (Maven build)
+- [pit-policies-libraries](catalog-parent) - library
+- [cirras-policies-model](cirras-policies-model) - library
+- [cirras-policies-api-rest-common](cirras-policies-api-rest-common) - library
+- [cirras-policies-api-rest-client](cirras-policies-api-rest-client) - library (Maven build)
 
 ### Management on Packages
 The Polaris Pipeline also generates jobs to manage unnecessary packages during developments period:
@@ -213,16 +227,13 @@ source env.sh [mode] [path] [--skip-vault]
 
 #### Examples
 
-<!-- Single Service Repository -->
+<!-- Monorepo Repository (Location with Components) -->
+
 ```bash
-# Load build environment
-source env.sh
-
-# Load local development runtime environment
-source env.sh local
-
-# Skip Vault authentication
-source env.sh build --skip-vault
+# Load build environment for pit-policies-api
+source env.sh build .
+# Load build environment for cirras-policies-api-rest-client
+source env.sh build ./cirras-policies-api-rest-client
 ```
 
 #### Setting the Artifact Version
@@ -237,9 +248,9 @@ The Flatten Maven Plugin is used for install / deploy as described in the offici
 
 | Context | Version resolved |
 |---|---|
-| **Local build — no env var, no env.sh** | Maven builds with version `1.15.0-SNAPSHOT` |
+| **Local build — no env var, no env.sh** | Maven uses the default version configured in the POM |
 | **Local build — after `source env.sh`** | `.env-build.sh` resolves `VERSION` by precedence: `VERSION` env var → `pom.xml` (via `mvn help:evaluate`) → a `VERSION` file beside `catalog-info.yaml` → `0.0.0-SNAPSHOT` |
-| **CI/CD — branch or PR** | Version detection uses `<DEFAULT_VERSION>-<modifier>-SNAPSHOT` and passes it to Maven as `VERSION` |
+| **CI/CD — branch or PR** | Version detection generally uses `<base>-<pr-or-branch>-SNAPSHOT`; configured snapshot-publishing modes may use the default snapshot version |
 | **CI/CD — tag `v1.2.3`** | Version detection strips the `v` prefix and passes `VERSION=1.2.3` to Maven |
 
 The `VERSION` file is a fallback only: it is consulted when no `VERSION` environment
@@ -266,6 +277,23 @@ VERSION=1.2.0-SNAPSHOT ./mvnw clean package
 <!-- Please add section showing how to build this application after the template marker -->
 
 <!-- README-buildenv.md.tpl:END -->
+
+#### PIT Maven versioning
+
+The root POM defaults to `1.15.0-SNAPSHOT` when `VERSION` is not set. CI branch
+and PR builds use `<DEFAULT_VERSION>-<modifier>-SNAPSHOT`; a `v1.2.3` tag uses
+`1.2.3`.
+
+To build locally with a specific version:
+
+```bash
+export VERSION=1.2.0-SNAPSHOT
+source env.sh build --skip-vault
+unset MAVEN_ARGS
+./mvnw clean package
+```
+
+Or use `VERSION=1.2.0-SNAPSHOT ./mvnw clean package` without changing the shell.
 
 <!-- README-localenv.md.tpl:START -->
 #### Local Development Runtime Environment

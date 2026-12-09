@@ -22,19 +22,19 @@ permissions:
 jobs:
   pit-policies-api:
     uses: ./.github/workflows/build-release-pit-policies-api.yaml
-    needs: [pit-policies-libraries]
+    needs: [cirras-policies-api-rest-client]
     with:
       maven_handoff: true
-      maven_dependencies: '["pit-policies-libraries"]'
-      maven_manual_snapshots: false
-      maven_pr_snapshots: false
+      maven_dependencies: '["cirras-policies-api-rest-client"]'
+      maven_manual_snapshots: true
+      maven_pr_snapshots: true
     secrets: inherit
-  pit-policies-libraries:
-    uses: ./.github/workflows/build-release-pit-policies-libraries.yaml
+  cirras-policies-api-rest-client:
+    uses: ./.github/workflows/build-release-cirras-policies-api-rest-client.yaml
     with:
       maven_handoff: true
       maven_dependencies: '[]'
-      maven_reactor_poms: '["cirras-policies-model/pom.xml","cirras-policies-api-rest-common/pom.xml","cirras-policies-api-rest-client/pom.xml"]'
-      maven_manual_snapshots: false
-      maven_pr_snapshots: false
+      maven_reactor_catalog_poms: '["cirras-policies-api-rest-common/pom.xml","cirras-policies-model/pom.xml","pom.xml"]'
+      maven_manual_snapshots: true
+      maven_pr_snapshots: true
     secrets: inherit

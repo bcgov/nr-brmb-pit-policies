@@ -2,7 +2,7 @@
 
 echo "===> Create Intention"
 # Create intention
-cat ./.github/workflows/build-intention-pit-policies-libraries.json | jq "\
+cat ./.github/workflows/build-intention-cirras-policies-api-rest-client.json | jq "\
     .event.reason=\"${EVENT_REASON}\" | \
     .event.url=\"https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\" | \
     (.actions[] | select(.id == \"build\") .package.version) |= \"${PACKAGE_VERSION}\" | \

@@ -2,13 +2,10 @@ apiVersion: backstage.io/v1alpha1
 kind: Component
 metadata:
   name: cirras-policies-api-rest-common
-  annotations:
-    composer.io.nrs.gov.bc.ca/maven-publish: "true"
 spec:
   system: brmb
   type: library
   lifecycle: production
   owner: BRMB
-  subcomponentOf: component:pit-policies-libraries
   dependsOn:
     - component:cirras-policies-model
