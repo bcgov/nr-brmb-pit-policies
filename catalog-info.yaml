@@ -32,7 +32,6 @@ metadata:
   name: pit-policies-monorepo
 spec:
   targets:
-    - ./catalog-parent/catalog-info.yaml
     - ./cirras-policies-model/catalog-info.yaml
     - ./cirras-policies-api-rest-common/catalog-info.yaml
     - ./cirras-policies-api-rest-client/catalog-info.yaml
